@@ -1,0 +1,19 @@
+.git
+.gitignore
+.env
+.env.*
+!.env.example
+data
+External files
+**/__pycache__
+**/*.pyc
+**/*.db
+**/*.sqlite
+**/*.sqlite3
+.venv
+venv
+README.md
+DEPLOY.md
+.DS_Store
+diabetic_agent
+*.zip

@@ -16,14 +16,23 @@ PUBLIC_ENDPOINTS = {"pages.login", "static"}
 
 
 def create_app() -> Flask:
-    # Prefer project .env over any empty/stale shell exports of the same keys.
-    load_dotenv(db.PROJECT_ROOT / ".env", override=True)
+    on_railway = bool(os.environ.get("RAILWAY_ENVIRONMENT"))
+    # Locally, .env wins over stale shell exports. On Railway, dashboard Variables win.
+    load_dotenv(db.PROJECT_ROOT / ".env", override=not on_railway)
+
+    app_password = os.environ.get("APP_PASSWORD")
+    if on_railway and not app_password:
+        raise RuntimeError("APP_PASSWORD is required on Railway — set it in Variables.")
+
+    # Behind HTTPS on Railway, secure cookies unless explicitly disabled.
+    if on_railway and os.environ.get("SECURE_COOKIES") is None:
+        os.environ["SECURE_COOKIES"] = "1"
 
     app = Flask(__name__)
     # Without SECRET_KEY, a random key is used and logins reset whenever the app restarts.
     app.secret_key = os.environ.get("SECRET_KEY") or secrets.token_hex(32)
     app.config.update(
-        APP_PASSWORD=os.environ.get("APP_PASSWORD"),
+        APP_PASSWORD=app_password,
         PERMANENT_SESSION_LIFETIME=timedelta(days=90),
         SESSION_COOKIE_SAMESITE="Lax",
         SESSION_COOKIE_SECURE=os.environ.get("SECURE_COOKIES") == "1",

@@ -40,7 +40,18 @@ A comprehensive AI-powered diabetes management system that acts as your personal
 - Historical data analysis
 - Export capabilities
 
-## 🚀 Quick Start
+## Flask web coach (current)
+
+Local:
+
+```bash
+pip install -r requirements-web.txt
+python run_web.py
+```
+
+Open `http://localhost:5070`. Public deploy (Railway, OpenAI coach, persistent DB): see **[DEPLOY.md](DEPLOY.md)**. Secrets template: **[.env.example](.env.example)**.
+
+## 🚀 Quick Start (legacy Streamlit)
 
 ### Prerequisites
 - Python 3.8 or higher
