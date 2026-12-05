@@ -38,7 +38,10 @@
 
       <div class="notice" id="stale-notice" hidden>
         <p id="stale-text"></p>
-        <a href="#import" class="notice-link">Import data</a>
+        <div class="notice-actions">
+          <button type="button" class="notice-link" id="stale-jump" hidden>Show latest day</button>
+          <button type="button" class="notice-link" data-open-sheet>Add data</button>
+        </div>
       </div>
 
       <div class="today-grid">
@@ -171,7 +174,7 @@
 
       <div class="notice" id="trends-notice" hidden>
         <p id="trends-notice-text"></p>
-        <a href="#import" class="notice-link">Import data</a>
+        <button type="button" class="notice-link" data-open-sheet>Add data</button>
       </div>
 
       <article class="card tir-card">
@@ -291,7 +294,7 @@
 
       <div class="notice" id="lifestyle-notice" hidden>
         <p id="lifestyle-notice-text"></p>
-        <a href="#import" class="notice-link">Import data</a>
+        <button type="button" class="notice-link" data-open-sheet>Add data</button>
       </div>
 
       <article class="card life-card" id="food-card">
@@ -630,7 +633,7 @@
         <label class="field"><span class="field-label">Email</span><input type="email" name="librelinkup_email" autocomplete="username" placeholder="follower@email.com" /></label>
         <label class="field"><span class="field-label">Password</span><input type="password" name="librelinkup_password" autocomplete="current-password" placeholder="LibreLinkUp password" /></label>
         <label class="field"><span class="field-label">Patient id (optional)</span><input type="text" name="librelinkup_patient_id" placeholder="Leave blank to use the first connection" /></label>
-        <p class="muted" style="margin:0 0 10px">After saving, open Import and tap <strong>Sync Libre now</strong>. Each sync adds about 12 hours of sensor points.</p>
+        <p class="muted" style="margin:0 0 10px">After saving, use <strong>Log → Sync Libre</strong>. Each sync adds about 12 hours of sensor points.</p>
         <div class="form-foot">
           <p class="form-message" aria-live="polite"></p>
           <button type="submit" class="btn btn-primary">Save LibreLinkUp</button>
@@ -639,8 +642,8 @@
 
       <article class="card settings-card">
         <header class="card-head">
-          <div><h2>Data</h2><p class="muted">CSV imports from LibreLink, Cronometer and Whoop, or LibreLinkUp sync.</p></div>
-          <a href="#import" class="btn btn-primary">Import / sync</a>
+          <div><h2>Import history</h2><p class="muted">Use <strong>Log → Import files</strong> to add Libre, Cronometer or Whoop CSVs.</p></div>
+          <button type="button" class="btn btn-primary" data-open-sheet>Open Log</button>
         </header>
         <ul class="history-list" id="import-history"></ul>
       </article>
@@ -669,12 +672,22 @@
       <button type="button" class="icon-btn" data-close-sheet aria-label="Close"><svg class="icon"><use href="#i-close"/></svg></button>
     </header>
     <div class="log-grid">
-      <button type="button" class="log-tile" disabled><svg class="icon"><use href="#i-drop"/></svg><span>Glucose</span><small>Coming next</small></button>
+      <button type="button" class="log-tile" id="log-import">
+        <svg class="icon"><use href="#i-plus"/></svg>
+        <span>Import files</span>
+        <small>Libre, Cronometer, Whoop CSVs</small>
+      </button>
+      <button type="button" class="log-tile" id="log-sync-libre">
+        <svg class="icon"><use href="#i-drop"/></svg>
+        <span>Sync Libre</span>
+        <small>LibreLinkUp · ~12h CGM</small>
+      </button>
       <button type="button" class="log-tile" disabled><svg class="icon"><use href="#i-pen"/></svg><span>Insulin</span><small>Coming next</small></button>
       <button type="button" class="log-tile" disabled><svg class="icon"><use href="#i-meal"/></svg><span>Food</span><small>Coming next</small></button>
       <button type="button" class="log-tile" disabled><svg class="icon"><use href="#i-activity"/></svg><span>Activity</span><small>Coming next</small></button>
       <button type="button" class="log-tile" disabled><svg class="icon"><use href="#i-mood"/></svg><span>Check-in</span><small>Coming next</small></button>
     </div>
+    <p class="form-message" id="log-sheet-message" hidden></p>
   </div>
 </div>
 <script type="module" src="{{ asset_url('js/app.js') }}"></script>

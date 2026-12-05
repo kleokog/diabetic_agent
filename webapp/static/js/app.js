@@ -41,12 +41,47 @@ function showError(error) {
 function initSheet() {
   const sheet = document.getElementById("log-sheet");
   const backdrop = document.getElementById("sheet-backdrop");
-  const open = () => { sheet.hidden = false; backdrop.hidden = false; };
+  const message = document.getElementById("log-sheet-message");
+  const open = () => {
+    if (message) {
+      message.hidden = true;
+      message.classList.remove("error");
+      message.textContent = "";
+    }
+    sheet.hidden = false;
+    backdrop.hidden = false;
+  };
   const close = () => { sheet.hidden = true; backdrop.hidden = true; };
   document.querySelectorAll("[data-open-sheet]").forEach((button) => button.addEventListener("click", open));
   document.querySelectorAll("[data-close-sheet]").forEach((button) => button.addEventListener("click", close));
   backdrop.addEventListener("click", close);
   document.addEventListener("keydown", (event) => { if (event.key === "Escape") close(); });
+
+  document.getElementById("log-import")?.addEventListener("click", () => {
+    close();
+    window.location.hash = "import";
+  });
+  document.getElementById("log-sync-libre")?.addEventListener("click", async () => {
+    if (!message) return;
+    message.hidden = false;
+    message.classList.remove("error");
+    message.textContent = "Syncing LibreLinkUp…";
+    try {
+      const response = await fetch("/api/imports/librelinkup/sync", {
+        method: "POST",
+        credentials: "same-origin",
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.error || `Sync failed (${response.status})`);
+      message.textContent =
+        `Synced ${data.inserted} new of ${data.fetched} points (${data.first} → ${data.last}).`;
+      loadToday().catch(showError);
+      loadImportHistory().catch(showError);
+    } catch (error) {
+      message.classList.add("error");
+      message.textContent = error.message;
+    }
+  });
 }
 
 let resizeTimer;
@@ -68,6 +103,7 @@ initSettings(() => {
   loadCoach().catch(showError);
 });
 initImports(() => {
+  // Land on the latest day that has data (not empty calendar-today).
   loadToday().catch(showError);
   loadTrends().catch(showError);
   loadLifestyle().catch(showError);

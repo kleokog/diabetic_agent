@@ -39,14 +39,31 @@ function render(data) {
   $("day-next").onclick = () => data.next_date && loadToday(data.next_date);
 
   const notice = $("stale-notice");
+  const jump = $("stale-jump");
+  const hasReadings = (data.readings || []).length > 0;
   if (!data.latest_data_date) {
     notice.hidden = false;
-    $("stale-text").textContent = "No glucose data yet. Import a LibreLink export to get started.";
-  } else if (data.latest_data_date < data.today && data.date === data.latest_data_date) {
+    if (jump) jump.hidden = true;
+    $("stale-text").textContent = "No glucose data yet. Tap Add data → Import files (LibreLink CSV).";
+  } else if (!hasReadings) {
     notice.hidden = false;
-    $("stale-text").textContent = `Your latest glucose data is from ${formatShortDate(data.latest_data_date)}. Import a new LibreLink export to see recent days.`;
+    if (jump) {
+      jump.hidden = false;
+      jump.onclick = () => loadToday(data.latest_data_date);
+    }
+    $("stale-text").textContent =
+      `No readings on ${formatShortDate(data.date)}. Latest data is ${formatShortDate(data.latest_data_date)}.`;
+  } else if (data.latest_data_date < data.today) {
+    notice.hidden = false;
+    if (jump) {
+      jump.hidden = data.date === data.latest_data_date;
+      jump.onclick = () => loadToday(data.latest_data_date);
+    }
+    $("stale-text").textContent =
+      `Latest glucose in the app is ${formatShortDate(data.latest_data_date)} (not calendar today). Add a newer Libre export anytime from Log.`;
   } else {
     notice.hidden = true;
+    if (jump) jump.hidden = true;
   }
 
   renderHero(data);
