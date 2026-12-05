@@ -11,7 +11,8 @@ from pathlib import Path
 from flask import Blueprint, g, jsonify, request
 
 from . import db
-from .importers import cronometer, libre, whoop
+from .importers import cronometer, libre, librelinkup, whoop
+from .importers.librelinkup import LibreLinkUpError
 
 imports = Blueprint("imports", __name__)
 
@@ -175,6 +176,35 @@ def commit():
     path.unlink(missing_ok=True)
     (UPLOAD_DIR / f"{path.stem}.json").unlink(missing_ok=True)
     return jsonify({"batch_id": batch_id, "counts": counts})
+
+
+@imports.post("/librelinkup/sync")
+def librelinkup_sync():
+    """Pull ~12h of CGM from LibreLinkUp into glucose (unofficial API)."""
+    import os
+
+    settings = db.get_settings(g.db)
+    email = (settings.get("librelinkup_email") or os.environ.get("LIBRELINKUP_EMAIL") or "").strip()
+    password = settings.get("librelinkup_password") or os.environ.get("LIBRELINKUP_PASSWORD") or ""
+    patient_id = (settings.get("librelinkup_patient_id") or "").strip() or None
+    if not email or not password:
+        return jsonify({
+            "error": "Add LibreLinkUp email and password under Settings → LibreLinkUp, then sync again.",
+        }), 400
+    try:
+        result = librelinkup.sync_glucose(
+            g.db,
+            email=email,
+            password=password,
+            timezone_name=settings.get("timezone") or "Europe/London",
+            patient_id=patient_id,
+        )
+    except LibreLinkUpError as exc:
+        status = 502 if (exc.status is None or exc.status >= 500) else 400
+        if exc.status in (401, 403):
+            status = 401
+        return jsonify({"error": str(exc)}), status
+    return jsonify(result)
 
 
 @imports.get("")

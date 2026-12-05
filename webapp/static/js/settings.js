@@ -5,6 +5,7 @@ const FORMS = {
   "form-profile": ["name", "diabetes_type", "rapid_insulin_name", "long_insulin_name"],
   "form-brief": ["coach_brief"],
   "form-insulin": ["long_acting_min_units", "priming_max_units", "priming_window_min"],
+  "form-librelinkup": ["librelinkup_email", "librelinkup_password", "librelinkup_patient_id"],
 };
 
 const DEFAULT_LABELS = ["Breakfast", "Lunch", "Dinner", "Meal 4", "Meal 5", "Meal 6"];

@@ -82,7 +82,14 @@ Periodically download `/data/diabetes.db` from the volume (Railway UI/CLI) and k
 
 See `.env.example` for local secrets.
 
-## Later (not in this deploy)
+## LibreLinkUp (after deploy)
 
-- LibreLinkUp / Whoop / Cronometer live APIs
+In the live app: **Settings → LibreLinkUp** → save the LibreLinkUp follower email/password → **Import → Sync Libre now**.
+
+Prerequisite: in LibreLink, share your sensor with that LibreLinkUp account (and accept the invite). Each sync pulls about the last 12 hours of CGM.
+
+## Later
+
+- Scheduled auto-sync
+- Whoop / Cronometer live APIs
 - Custom domain

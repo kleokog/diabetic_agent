@@ -487,11 +487,25 @@
     <section class="view" data-view="import" hidden>
       <header class="view-head"><div><p class="eyebrow">Data</p><h1>Import</h1></div></header>
 
+      <article class="card settings-card" id="llu-sync-card">
+        <header class="card-head">
+          <div>
+            <h2>LibreLinkUp sync</h2>
+            <p class="muted">Pull recent CGM (~last 12 hours) from Freestyle Libre via LibreLinkUp. Save login in Settings first. Share LibreLink → LibreLinkUp once.</p>
+          </div>
+        </header>
+        <div class="review-actions" style="justify-content:flex-start;gap:10px;flex-wrap:wrap">
+          <button type="button" class="btn btn-primary" id="llu-sync-btn">Sync Libre now</button>
+          <a href="#settings" class="btn btn-ghost">LibreLinkUp settings</a>
+        </div>
+        <p class="form-message" id="llu-sync-message" hidden></p>
+      </article>
+
       <label class="card dropzone" id="dropzone">
         <input type="file" id="import-file" accept=".csv,text/csv" class="visually-hidden" />
         <svg class="icon dropzone-icon"><use href="#i-plus"/></svg>
         <span class="dropzone-title" id="dropzone-title">Drop an export here, or choose a file</span>
-        <span class="muted dropzone-hint">LibreLink glucose history, Cronometer servings or daily summary, Whoop sleeps / workouts / physiological cycles. On iPhone: export the CSV in that app, then tap here and pick it from Files / Downloads.</span>
+        <span class="muted dropzone-hint">CSV backfill: LibreLink history, Cronometer, Whoop. On iPhone: export CSV, then tap here and pick it from Files / Downloads. For day-to-day glucose, prefer LibreLinkUp sync above.</span>
       </label>
 
       <p class="form-message error" id="import-error" hidden></p>
@@ -606,10 +620,27 @@
         <div class="form-foot"><p class="form-message" role="status"></p><button type="submit" class="btn btn-primary">Save</button></div>
       </form>
 
+      <form class="card settings-card" id="form-librelinkup" novalidate>
+        <header class="card-head">
+          <div>
+            <h2>LibreLinkUp</h2>
+            <p class="muted">Unofficial Freestyle Libre cloud sync. Use the LibreLinkUp account that follows your LibreLink sensor (not always the same login as LibreLink).</p>
+          </div>
+        </header>
+        <label class="field"><span class="field-label">Email</span><input type="email" name="librelinkup_email" autocomplete="username" placeholder="follower@email.com" /></label>
+        <label class="field"><span class="field-label">Password</span><input type="password" name="librelinkup_password" autocomplete="current-password" placeholder="LibreLinkUp password" /></label>
+        <label class="field"><span class="field-label">Patient id (optional)</span><input type="text" name="librelinkup_patient_id" placeholder="Leave blank to use the first connection" /></label>
+        <p class="muted" style="margin:0 0 10px">After saving, open Import and tap <strong>Sync Libre now</strong>. Each sync adds about 12 hours of sensor points.</p>
+        <div class="form-foot">
+          <p class="form-message" aria-live="polite"></p>
+          <button type="submit" class="btn btn-primary">Save LibreLinkUp</button>
+        </div>
+      </form>
+
       <article class="card settings-card">
         <header class="card-head">
-          <div><h2>Data</h2><p class="muted">Import exports from LibreLink (required), Cronometer and Whoop.</p></div>
-          <a href="#import" class="btn btn-primary">Import files</a>
+          <div><h2>Data</h2><p class="muted">CSV imports from LibreLink, Cronometer and Whoop, or LibreLinkUp sync.</p></div>
+          <a href="#import" class="btn btn-primary">Import / sync</a>
         </header>
         <ul class="history-list" id="import-history"></ul>
       </article>

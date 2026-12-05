@@ -194,6 +194,31 @@ export async function loadImportHistory() {
   );
 }
 
+async function syncLibreLinkUp() {
+  const button = $("llu-sync-btn");
+  const message = $("llu-sync-message");
+  if (!button || !message) return;
+  button.disabled = true;
+  message.hidden = false;
+  message.classList.remove("error");
+  message.textContent = "Syncing with LibreLinkUp…";
+  try {
+    const result = await send("/librelinkup/sync", { method: "POST" });
+    const name = result.patient_name ? ` for ${result.patient_name}` : "";
+    message.textContent =
+      `Synced${name}: ${result.inserted} new of ${result.fetched} points ` +
+      `(${result.first} → ${result.last}). ${result.note || ""}`;
+    lastBatchId = result.batch_id;
+    loadImportHistory();
+    onImported();
+  } catch (error) {
+    message.classList.add("error");
+    message.textContent = error.message;
+  } finally {
+    button.disabled = false;
+  }
+}
+
 export function initImports(afterImport) {
   onImported = afterImport;
   const dropzone = $("dropzone");
@@ -207,6 +232,7 @@ export function initImports(afterImport) {
   });
   $("import-cancel").addEventListener("click", resetImport);
   $("import-commit").addEventListener("click", commitImport);
+  $("llu-sync-btn")?.addEventListener("click", syncLibreLinkUp);
   $("result-undo").addEventListener("click", async () => {
     if (!lastBatchId || !confirm("Remove everything this import added?")) return;
     await undo(lastBatchId).catch((error) => alert(error.message));

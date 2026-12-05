@@ -311,6 +311,10 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "priming_window_min": 5,
     "cv_unstable_pct": 36,
     "coach_brief": "",
+    # LibreLinkUp (unofficial API) — share LibreLink → LibreLinkUp, then sync ~12h CGM.
+    "librelinkup_email": "",
+    "librelinkup_password": "",
+    "librelinkup_patient_id": "",
 }
 
 INTEGER_SETTINGS = {"target_low", "target_high", "occasion_gap_min", "priming_window_min"}
