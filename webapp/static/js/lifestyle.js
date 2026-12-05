@@ -47,7 +47,7 @@ function render(data) {
   if (!data.has_food && !data.has_sleep && !data.has_activity) {
     notice.hidden = false;
     $("lifestyle-notice-text").textContent =
-      "No food or Whoop data yet. Import Cronometer servings + daily summary, and Whoop sleeps / workouts / cycles.";
+      "No food or Whoop data yet. Import Cronometer servings + daily summary, and Whoop sleeps / workouts / cycles / journal.";
   } else {
     notice.hidden = true;
   }
@@ -69,11 +69,41 @@ function renderFood(data) {
     has && food.avg_carbs != null ? String(Math.round(food.avg_carbs)) : "–";
   $("food-meals").textContent = has && food.avg_meals_per_day != null ? String(food.avg_meals_per_day) : "–";
   $("food-snacks").textContent = has && food.avg_snacks_per_day != null ? String(food.avg_snacks_per_day) : "–";
+  renderInsulinCarb(food.insulin_carb || {});
 
   drawMacroDonut(food.macro_pct || {}, has);
   renderMacroLegend(food.macro_pct || {}, has);
   renderStackedMacros(food.daily_macros || food.daily_carbs || []);
   renderInsights("food-insights", has ? food.insights : ["Import Cronometer to see carbs and macros."]);
+}
+
+function renderInsulinCarb(ic) {
+  const valueEl = $("food-ic-ratio");
+  const caption = $("food-ic-caption");
+  if (!valueEl || !caption) return;
+
+  if (ic.reliable && ic.grams_per_unit != null) {
+    valueEl.textContent = `~${ic.grams_per_unit} g`;
+  } else {
+    valueEl.textContent = "–";
+  }
+
+  const parts = [];
+  if (ic.reliable && ic.paired_meals != null) {
+    parts.push(`${ic.paired_meals} paired meals`);
+    if (ic.fat_carb_threshold_g != null) {
+      parts.push(`fat above ${ic.fat_carb_threshold_g} g as carbs`);
+    }
+    if (ic.configured_carb_ratio != null) {
+      parts.push(`configured ${ic.configured_carb_ratio} g/u`);
+    }
+  } else if (ic.paired_meals > 0) {
+    parts.push(`${ic.paired_meals} pair(s) — need ${ic.min_pairs || 3}+ for a stable average`);
+  } else {
+    parts.push("Needs logged meals + nearby rapid insulin");
+  }
+  caption.hidden = false;
+  caption.textContent = parts.join(" · ");
 }
 
 function drawMacroDonut(pct, has) {

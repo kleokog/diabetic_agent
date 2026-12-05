@@ -91,7 +91,12 @@ function renderReview(data) {
   $("review-insulin").hidden = !insulin || !insulin.shots;
   if (insulin && insulin.shots) {
     const parts = [];
-    if (insulin.priming) parts.push(`${insulin.priming.toLocaleString()} small shots (${insulin.priming_max_units} u or less, just before a bigger dose from the same pen) look like priming and are kept aside.`);
+    if (insulin.priming) {
+      const n = insulin.priming_shot_count ?? 2;
+      parts.push(
+        `${insulin.priming.toLocaleString()} leading test shots (${insulin.priming_max_units} u or less, up to ${n} before the dose from the same pen) look like priming and are kept aside.`,
+      );
+    }
     if (insulin.reclassified) parts.push(`${insulin.reclassified} doses above ${insulin.long_acting_min_units} u were logged as rapid and are counted as long-acting.`);
     $("review-insulin-text").textContent = parts.join(" ");
   }
@@ -104,7 +109,14 @@ function renderReview(data) {
   if (problems.glucose_out_of_range) notes.push(`${problems.glucose_out_of_range.toLocaleString()} glucose values outside 20–600 mg/dL will be skipped.`);
   if (ignored.sensor_events) notes.push(`${ignored.sensor_events.toLocaleString()} sensor events (such as sensor starts) contain no glucose and are ignored.`);
   if (data.format === "cronometer_servings") {
-    notes.push("Import Cronometer daily summary as well so meal carbs can fill in.");
+    notes.push(
+      "Servings give meal times only. For per-meal carbs, also import a Cronometer daily summary that includes a Group column (Breakfast/Lunch/Dinner/Snacks).",
+    );
+  }
+  if (data.format === "cronometer_daily" && (data.problems || {}).day_totals_only) {
+    notes.push(
+      "This daily summary is day totals only (no meal Group). Daily carbs will import, but individual meals stay “carbs unknown” until you export a by-meal summary.",
+    );
   }
   $("review-notes").replaceChildren(...notes.map((text) => Object.assign(document.createElement("li"), { textContent: text })));
   $("import-from").value = "";

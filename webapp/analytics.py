@@ -266,6 +266,180 @@ def insulin_between(conn: sqlite3.Connection, start: datetime, end: datetime) ->
     ).fetchall()
 
 
+# Pair rapid insulin with logged meals for observed I:C (same window idea as coach).
+_IC_MEAL_INSULIN_MATCH_MIN = 150
+_IC_BOLUS_CLUSTER_GAP_MIN = 30
+_IC_MIN_PAIRS = 3
+
+
+def _cluster_rapid_for_ic(doses: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Merge rapid shots within a short gap into one bolus (time = peak shot)."""
+    rapid = sorted(
+        (
+            {
+                "t": datetime.fromisoformat(str(d["ts"] if "ts" in d else d["t"])),
+                "units": float(d["units"] or 0),
+            }
+            for d in doses
+            if (d.get("kind") or "rapid") == "rapid" and d.get("units") is not None
+        ),
+        key=lambda d: d["t"],
+    )
+    if not rapid:
+        return []
+    clusters: list[dict[str, Any]] = []
+    cur = {
+        "units": rapid[0]["units"],
+        "_peak": rapid[0]["units"],
+        "_peak_t": rapid[0]["t"],
+        "_last_t": rapid[0]["t"],
+    }
+    for dose in rapid[1:]:
+        gap = (dose["t"] - cur["_last_t"]).total_seconds() / 60
+        if gap <= _IC_BOLUS_CLUSTER_GAP_MIN:
+            cur["units"] = round(cur["units"] + dose["units"], 1)
+            cur["_last_t"] = dose["t"]
+            if dose["units"] >= cur["_peak"]:
+                cur["_peak"] = dose["units"]
+                cur["_peak_t"] = dose["t"]
+        else:
+            clusters.append({"t": cur["_peak_t"], "units": round(cur["units"], 1)})
+            cur = {
+                "units": dose["units"],
+                "_peak": dose["units"],
+                "_peak_t": dose["t"],
+                "_last_t": dose["t"],
+            }
+    clusters.append({"t": cur["_peak_t"], "units": round(cur["units"], 1)})
+    return clusters
+
+
+def insulin_carb_ratio(
+    conn: sqlite3.Connection,
+    start: date,
+    end: date,
+    settings: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Observed 1 unit → grams carbs from logged meals paired with nearby rapid insulin.
+
+    Only occasions with known carbs are considered. Fat above fat_carb_threshold_g is
+    added 1:1 to effective carbs. Unpaired insulin (e.g. corrections, unlogged meals)
+    and unpaired meals are excluded from the average.
+    """
+    settings = settings or {}
+    fat_threshold = float(settings.get("fat_carb_threshold_g") if settings.get("fat_carb_threshold_g") is not None else 15)
+    configured = settings.get("carb_ratio")
+    start_dt = datetime.combine(start, datetime.min.time())
+    end_dt = datetime.combine(end + timedelta(days=1), datetime.min.time())
+    # Pad insulin query so boluses just outside the calendar window can still pair.
+    pad = timedelta(minutes=_IC_MEAL_INSULIN_MATCH_MIN)
+    occasions = conn.execute(
+        "SELECT start, label, carbs, fat FROM eating_occasions "
+        "WHERE start >= ? AND start < ? AND carbs IS NOT NULL",
+        (start_dt.isoformat(timespec="seconds"), end_dt.isoformat(timespec="seconds")),
+    ).fetchall()
+    dose_rows = insulin_between(conn, start_dt - pad, end_dt + pad)
+    boluses = _cluster_rapid_for_ic(
+        [{"ts": r["ts"], "units": r["units"], "kind": r["kind"]} for r in dose_rows]
+    )
+
+    meals: list[dict[str, Any]] = []
+    for row in occasions:
+        carbs = float(row["carbs"])
+        fat = float(row["fat"]) if row["fat"] is not None else 0.0
+        fat_extra = max(0.0, fat - fat_threshold)
+        meals.append(
+            {
+                "t": datetime.fromisoformat(row["start"]),
+                "label": row["label"] or "Meal",
+                "carbs": carbs,
+                "fat": fat,
+                "fat_extra": fat_extra,
+                "effective_carbs": carbs + fat_extra,
+            }
+        )
+
+    # Greedy pairing: closest meal–bolus pairs within the match window, each used once.
+    candidates: list[tuple[float, int, int]] = []
+    for mi, meal in enumerate(meals):
+        for bi, bolus in enumerate(boluses):
+            delta = abs((bolus["t"] - meal["t"]).total_seconds()) / 60
+            if delta > _IC_MEAL_INSULIN_MATCH_MIN:
+                continue
+            # Prefer closer matches; slight preference for larger boluses as meal doses.
+            score = -delta + float(bolus["units"]) * 0.05
+            candidates.append((score, mi, bi))
+    candidates.sort(reverse=True)
+
+    used_meals: set[int] = set()
+    used_boluses: set[int] = set()
+    pairs: list[dict[str, Any]] = []
+    for _score, mi, bi in candidates:
+        if mi in used_meals or bi in used_boluses:
+            continue
+        meal = meals[mi]
+        bolus = boluses[bi]
+        if bolus["units"] <= 0:
+            continue
+        used_meals.add(mi)
+        used_boluses.add(bi)
+        pairs.append(
+            {
+                "meal_t": meal["t"].isoformat(timespec="minutes"),
+                "label": meal["label"],
+                "carbs": round(meal["carbs"], 1),
+                "fat": round(meal["fat"], 1),
+                "effective_carbs": round(meal["effective_carbs"], 1),
+                "insulin_u": bolus["units"],
+                "grams_per_unit": round(meal["effective_carbs"] / bolus["units"], 1),
+            }
+        )
+
+    total_carbs = sum(p["effective_carbs"] for p in pairs)
+    total_insulin = sum(p["insulin_u"] for p in pairs)
+    grams_per_unit = round(total_carbs / total_insulin, 1) if total_insulin > 0 else None
+    reliable = len(pairs) >= _IC_MIN_PAIRS and grams_per_unit is not None
+
+    insights: list[str] = []
+    if reliable:
+        insights.append(
+            f"Observed about 1 u → {grams_per_unit:g} g carbs from {len(pairs)} paired logged meals "
+            f"(fat above {fat_threshold:g} g counted as carbs)."
+        )
+        insights.append("Unlogged meals are left out — unpaired insulin is not averaged in.")
+    elif pairs:
+        insights.append(
+            f"Only {len(pairs)} meal–insulin pair(s) in this window — need {_IC_MIN_PAIRS}+ for a stable average."
+        )
+    elif occasions:
+        insights.append("Logged meals with carbs, but no nearby rapid doses to pair for an I:C estimate.")
+    else:
+        insights.append("Import Cronometer meals with carbs (and Libre insulin) to estimate insulin-to-carb.")
+
+    # Future: split by gym / high steps / missed meal once those signals are reliable.
+    backlog_note = (
+        "Later: compare I:C after gym, high-step days, or missed meals — not in this estimate yet."
+    )
+
+    return {
+        "grams_per_unit": grams_per_unit if reliable else None,
+        "ratio_label": f"1:{grams_per_unit:g}" if reliable and grams_per_unit is not None else None,
+        "paired_meals": len(pairs),
+        "logged_meals_with_carbs": len(meals),
+        "unpaired_meals": len(meals) - len(used_meals),
+        "unpaired_boluses": len(boluses) - len(used_boluses),
+        "total_effective_carbs": round(total_carbs, 1) if pairs else 0,
+        "total_insulin_u": round(total_insulin, 1) if pairs else 0,
+        "fat_carb_threshold_g": fat_threshold,
+        "min_pairs": _IC_MIN_PAIRS,
+        "reliable": reliable,
+        "configured_carb_ratio": float(configured) if configured not in (None, "") else None,
+        "insights": insights,
+        "backlog_note": backlog_note,
+        "sample_pairs": pairs[:8],
+    }
+
+
 def _period_bundle(
     conn: sqlite3.Connection,
     start: date,
@@ -510,6 +684,7 @@ def lifestyle_summary(
     days: int = 14,
     end: date | None = None,
     target_high: int = 150,
+    settings: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Aggregate food / sleep / activity — one shared calendar window for all sections."""
     # Prefer the latest lifestyle timestamp so older imports still visualise; never past today.
@@ -599,6 +774,11 @@ def lifestyle_summary(
         )
     if len(logged_food_days) < days:
         food_insights.append(f"Food logged on {len(logged_food_days)} of {days} days in this window.")
+
+    insulin_carb = insulin_carb_ratio(conn, start, end, settings)
+    food_insights.extend(insulin_carb.get("insights") or [])
+    if insulin_carb.get("backlog_note"):
+        food_insights.append(insulin_carb["backlog_note"])
 
     # ----- Sleep aggregates -----
     sleeps = conn.execute(
@@ -759,6 +939,34 @@ def lifestyle_summary(
         f"Whoop has no step export — steps are estimated at ~{WALK_STEPS_PER_MIN}/min of walking."
     )
 
+    # Whoop journal check-ins (stored as wellbeing tags).
+    journal_rows = conn.execute(
+        "SELECT ts, stress, tags FROM wellbeing WHERE source = 'whoop' AND ts >= ? AND ts < ?",
+        (start_s, end_s),
+    ).fetchall()
+    if journal_rows:
+        tag_days: dict[str, int] = defaultdict(int)
+        stress_yes = 0
+        for row in journal_rows:
+            tags = json.loads(row["tags"] or "[]")
+            for tag in tags:
+                tag_days[tag] += 1
+            if row["stress"] == 1 or "stress" in tags:
+                stress_yes += 1
+        n_j = len(journal_rows)
+        if stress_yes:
+            activity_insights.append(f"Journaled stress on {stress_yes} of {n_j} days.")
+        if tag_days.get("tingling"):
+            activity_insights.append(
+                f"Tingling/numbness noted on {tag_days['tingling']} of {n_j} journal days."
+            )
+        if tag_days.get("alcohol"):
+            activity_insights.append(f"Alcohol logged on {tag_days['alcohol']} of {n_j} days.")
+        if tag_days.get("late_food"):
+            sleep_insights.append(
+                f"Ate close to bedtime on {tag_days['late_food']} of {n_j} journal days."
+            )
+
     has_food = bool(logged_food_days)
     has_sleep = bool(sleeps)
     has_activity = bool(workouts) or bool(phys)
@@ -784,6 +992,7 @@ def lifestyle_summary(
             "avg_meals_per_day": avg_meals,
             "avg_snacks_per_day": avg_snacks,
             "logged_days": len(logged_food_days),
+            "insulin_carb": insulin_carb,
             "insights": food_insights,
         },
         "sleep": {

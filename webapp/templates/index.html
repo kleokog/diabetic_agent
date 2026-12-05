@@ -120,7 +120,7 @@
           <div class="chart-tooltip" id="chart-tooltip" hidden></div>
         </div>
         <ul class="event-legend" id="event-legend" hidden>
-          <li class="event-legend-meal"><span class="event-swatch meal"></span>Meal</li>
+          <li class="event-legend-meal"><span class="event-swatch meal">B</span>Meal (B/L/D)</li>
           <li class="event-legend-walk"><span class="event-swatch walk"><svg class="icon"><use href="#i-walk"/></svg></span>Walk</li>
           <li class="event-legend-training"><span class="event-swatch training"><svg class="icon"><use href="#i-dumbbell"/></svg></span>Gym / training</li>
         </ul>
@@ -324,7 +324,12 @@
                 <span class="stat-label">Snacks / day</span>
                 <span class="stat-value" id="food-snacks">–</span>
               </div>
+              <div class="life-metric-chip">
+                <span class="stat-label">1 u covers</span>
+                <span class="stat-value" id="food-ic-ratio">–</span>
+              </div>
             </div>
+            <p class="muted" id="food-ic-caption" hidden></p>
           </div>
         </div>
         <div class="life-bars stacked-bars" id="macro-bars" aria-label="Daily macros"></div>
@@ -508,7 +513,7 @@
         <input type="file" id="import-file" accept=".csv,text/csv" class="visually-hidden" />
         <svg class="icon dropzone-icon"><use href="#i-plus"/></svg>
         <span class="dropzone-title" id="dropzone-title">Drop an export here, or choose a file</span>
-        <span class="muted dropzone-hint">CSV backfill: LibreLink history, Cronometer, Whoop. On iPhone: export CSV, then tap here and pick it from Files / Downloads. For day-to-day glucose, prefer LibreLinkUp sync above.</span>
+        <span class="muted dropzone-hint">CSV backfill: LibreLink history, Cronometer, Whoop (sleeps / workouts / cycles / journal). On iPhone: export CSV, then tap here and pick it from Files / Downloads. For day-to-day glucose, prefer LibreLinkUp sync above.</span>
       </label>
 
       <p class="form-message error" id="import-error" hidden></p>
@@ -614,13 +619,25 @@
       </form>
 
       <form class="card settings-card" id="form-insulin" novalidate>
-        <header class="card-head"><div><h2>Insulin rules</h2><p class="muted">Used when importing from LibreLink and your connected pens.</p></div></header>
+        <header class="card-head"><div><h2>Insulin rules</h2><p class="muted">Used when importing from LibreLink and your connected pens. Also used for the observed insulin-to-carb estimate.</p></div></header>
         <div class="field-row">
           <label class="field"><span class="field-label">Doses above (units) are long-acting</span><input type="number" name="long_acting_min_units" min="10" max="100" step="1" inputmode="numeric" /></label>
-          <label class="field"><span class="field-label">Priming shots are up to (units)</span><input type="number" name="priming_max_units" min="0" max="5" step="0.5" inputmode="decimal" /></label>
-          <label class="field"><span class="field-label">Within (minutes) of a dose</span><input type="number" name="priming_window_min" min="1" max="30" step="1" inputmode="numeric" /></label>
         </div>
-        <div class="form-foot"><p class="form-message" role="status"></p><button type="submit" class="btn btn-primary">Save</button></div>
+        <label class="check"><input type="checkbox" name="pen_prime_enabled" id="pen_prime_enabled" /><span>I test the pen before dosing</span></label>
+        <div class="field-row" id="pen-prime-fields">
+          <label class="field"><span class="field-label">Test shots before the dose</span><input type="number" name="priming_shot_count" min="0" max="5" step="1" inputmode="numeric" /></label>
+          <label class="field"><span class="field-label">Max units per test shot</span><input type="number" name="priming_max_units" min="0" max="5" step="0.5" inputmode="decimal" /></label>
+          <label class="field"><span class="field-label">Within (minutes)</span><input type="number" name="priming_window_min" min="1" max="30" step="1" inputmode="numeric" /></label>
+        </div>
+        <p class="muted">Leading test shots in that window are kept aside; the later shot is your dose even when it is smaller.</p>
+        <div class="field-row">
+          <label class="field"><span class="field-label">Fat above (g) counts as carbs for I:C</span><input type="number" name="fat_carb_threshold_g" min="0" max="100" step="1" inputmode="numeric" /></label>
+        </div>
+        <div class="form-foot">
+          <p class="form-message" role="status"></p>
+          <button type="button" class="btn" id="reapply-priming">Re-apply priming rules</button>
+          <button type="submit" class="btn btn-primary">Save</button>
+        </div>
       </form>
 
       <form class="card settings-card" id="form-librelinkup" novalidate>

@@ -30,7 +30,13 @@ def is_servings_export(head_lines: list[str]) -> bool:
 
 def is_daily_summary_export(head_lines: list[str]) -> bool:
     head = "".join(head_lines).lower()
-    return "net carbs" in head and "group" in head and "date" in head and "energy (kcal)" in head
+    # Meal-group exports include Group; newer day-total exports omit it but still have Date + macros.
+    return (
+        "date" in head
+        and "energy (kcal)" in head
+        and ("net carbs" in head or "carbs (g)" in head)
+        and "food name" not in head
+    )
 
 
 @dataclass
@@ -82,10 +88,17 @@ def read_daily_summary(path: Path) -> CronometerDaily:
     data = CronometerDaily()
     with open(path, encoding="utf-8-sig", newline="") as handle:
         reader = csv.DictReader(handle)
+        has_group = reader.fieldnames is not None and any(
+            (name or "").strip().lower() == "group" for name in reader.fieldnames
+        )
         for row in reader:
             day = (row.get("Date") or "").strip()
-            grp = (row.get("Group") or "").strip()
-            if not day or not grp:
+            if not day:
+                data.problems["bad_row"] += 1
+                continue
+            # Day-total exports have no Group column — store as Total for daily_nutrition.
+            grp = (row.get("Group") or "").strip() if has_group else "Total"
+            if has_group and not grp:
                 data.problems["bad_row"] += 1
                 continue
             nutrients = {}
@@ -96,6 +109,8 @@ def read_daily_summary(path: Path) -> CronometerDaily:
                 except ValueError:
                     nutrients[key] = None
             data.rows.append({"date": day, "grp": grp, "nutrients": nutrients})
+        if not has_group and data.rows:
+            data.problems["day_totals_only"] = len(data.rows)
     return data
 
 
@@ -327,34 +342,69 @@ def commit_daily(
     return counts
 
 
+def _scale_nutrients(nutrients: dict[str, Any], share: float) -> dict[str, Any]:
+    scaled: dict[str, Any] = {}
+    for key in NUTRIENT_COLS:
+        val = nutrients.get(key)
+        scaled[key] = round(val * share, 2) if val is not None else None
+    return scaled
+
+
 def _backfill_occasion_nutrition(conn: sqlite3.Connection) -> None:
+    """Attach Cronometer meal-group macros to occasions.
+
+    One occasion for that group/day → exact group totals.
+    Several occasions sharing a group (e.g. two Snacks) → split by food-item count
+    so we don't double-count the group total on every occasion.
+    """
     group_map = {
         (r["date"], r["grp"]): json.loads(r["nutrients"])
         for r in conn.execute("SELECT date, grp, nutrients FROM group_totals WHERE source = 'cronometer'")
     }
     rows = conn.execute(
-        "SELECT id, start, groups FROM eating_occasions WHERE source = 'cronometer' AND (carbs IS NULL OR nutrition_basis = 'none')"
+        "SELECT id, start, groups, nutrition_basis FROM eating_occasions WHERE source = 'cronometer'"
     ).fetchall()
+
+    # Bucket single-group occasions by (day, group).
+    buckets: dict[tuple[str, str], list[Any]] = defaultdict(list)
     for row in rows:
         groups = json.loads(row["groups"] or "[]")
         if len(groups) != 1:
             continue
         day = row["start"][:10]
-        nutrients = group_map.get((day, groups[0]))
-        if not nutrients:
+        if (day, groups[0]) not in group_map:
             continue
-        conn.execute(
-            "UPDATE eating_occasions SET carbs = ?, net_carbs = ?, fibre = ?, sugar = ?, protein = ?, fat = ?, "
-            "alcohol = ?, kcal = ?, nutrition_basis = 'exact' WHERE id = ?",
-            (
-                nutrients.get("carbs"),
-                nutrients.get("net_carbs"),
-                nutrients.get("fibre"),
-                nutrients.get("sugar"),
-                nutrients.get("protein"),
-                nutrients.get("fat"),
-                nutrients.get("alcohol"),
-                nutrients.get("kcal"),
-                row["id"],
-            ),
-        )
+        buckets[(day, groups[0])].append(row)
+
+    for (day, grp), occs in buckets.items():
+        nutrients = group_map[(day, grp)]
+        item_counts: list[int] = []
+        for occ in occs:
+            n_items = conn.execute(
+                "SELECT COUNT(*) AS c FROM food_items WHERE occasion_id = ?",
+                (occ["id"],),
+            ).fetchone()["c"]
+            item_counts.append(max(1, int(n_items)))
+        total_items = sum(item_counts)
+        sole = len(occs) == 1
+        basis = "exact" if sole else "split"
+
+        for occ, n_items in zip(occs, item_counts):
+            share = 1.0 if sole else (n_items / total_items)
+            scaled = _scale_nutrients(nutrients, share)
+            conn.execute(
+                "UPDATE eating_occasions SET carbs = ?, net_carbs = ?, fibre = ?, sugar = ?, protein = ?, fat = ?, "
+                "alcohol = ?, kcal = ?, nutrition_basis = ? WHERE id = ?",
+                (
+                    scaled.get("carbs"),
+                    scaled.get("net_carbs"),
+                    scaled.get("fibre"),
+                    scaled.get("sugar"),
+                    scaled.get("protein"),
+                    scaled.get("fat"),
+                    scaled.get("alcohol"),
+                    scaled.get("kcal"),
+                    basis,
+                    occ["id"],
+                ),
+            )

@@ -1,12 +1,21 @@
-import { apiGet, apiPut } from "./api.js";
+import { apiGet, apiPost, apiPut } from "./api.js";
 
 const FORMS = {
   "form-range": ["target_low", "target_high", "cv_unstable_pct"],
   "form-profile": ["name", "diabetes_type", "rapid_insulin_name", "long_insulin_name"],
   "form-brief": ["coach_brief"],
-  "form-insulin": ["long_acting_min_units", "priming_max_units", "priming_window_min"],
+  "form-insulin": [
+    "long_acting_min_units",
+    "pen_prime_enabled",
+    "priming_shot_count",
+    "priming_max_units",
+    "priming_window_min",
+    "fat_carb_threshold_g",
+  ],
   "form-librelinkup": ["librelinkup_email", "librelinkup_password", "librelinkup_patient_id"],
 };
+
+const CHECKBOX_FIELDS = new Set(["pen_prime_enabled"]);
 
 const DEFAULT_LABELS = ["Breakfast", "Lunch", "Dinner", "Meal 4", "Meal 5", "Meal 6"];
 const DEFAULT_TIMES = {
@@ -17,15 +26,52 @@ const DEFAULT_TIMES = {
 let onSaved = () => {};
 let mealSchedule = null;
 
+function readFieldValue(form, field) {
+  const el = form.elements[field];
+  if (CHECKBOX_FIELDS.has(field)) return Boolean(el?.checked);
+  return el?.value ?? "";
+}
+
+function writeFieldValue(form, field, value) {
+  const el = form.elements[field];
+  if (!el) return;
+  if (CHECKBOX_FIELDS.has(field)) {
+    el.checked = Boolean(value);
+    return;
+  }
+  el.value = value ?? "";
+}
+
+function syncPenPrimeFields() {
+  const enabled = document.getElementById("pen_prime_enabled")?.checked;
+  const fields = document.getElementById("pen-prime-fields");
+  if (fields) fields.hidden = !enabled;
+}
+
+async function reapplyPrimingRules(messageEl) {
+  const result = await apiPost("/insulin/reapply-priming", {});
+  const updated = result.updated ?? 0;
+  const priming = result.priming ?? 0;
+  if (messageEl) {
+    messageEl.classList.remove("error");
+    messageEl.textContent =
+      updated > 0
+        ? `Re-applied: ${updated.toLocaleString()} rows updated (${priming.toLocaleString()} priming).`
+        : `Priming rules checked — ${priming.toLocaleString()} priming, no row changes.`;
+  }
+  return result;
+}
+
 export async function loadSettings() {
   const settings = await apiGet("/settings");
   for (const [formId, fields] of Object.entries(FORMS)) {
     const form = document.getElementById(formId);
-    for (const field of fields) form.elements[field].value = settings[field] ?? "";
+    for (const field of fields) writeFieldValue(form, field, settings[field]);
   }
   mealSchedule = settings.meal_schedule || null;
   renderMealSchedule(mealSchedule);
   updateBriefCount();
+  syncPenPrimeFields();
 }
 
 export function initSettings(afterSave) {
@@ -36,13 +82,23 @@ export function initSettings(afterSave) {
       event.preventDefault();
       const message = form.querySelector(".form-message");
       const button = form.querySelector("button[type=submit]");
-      const values = Object.fromEntries(fields.map((f) => [f, form.elements[f].value]));
+      const values = Object.fromEntries(fields.map((f) => [f, readFieldValue(form, f)]));
       button.disabled = true;
       message.classList.remove("error");
       message.textContent = "Saving…";
       try {
         await apiPut("/settings", values);
-        message.textContent = "Saved";
+        if (formId === "form-insulin") {
+          message.textContent = "Saved — re-applying priming…";
+          const result = await reapplyPrimingRules(null);
+          const updated = result?.updated ?? 0;
+          message.textContent =
+            updated > 0
+              ? `Saved. Re-applied priming on ${updated.toLocaleString()} rows.`
+              : "Saved. Priming rules already match.";
+        } else {
+          message.textContent = "Saved";
+        }
         onSaved();
       } catch (error) {
         message.classList.add("error");
@@ -53,6 +109,28 @@ export function initSettings(afterSave) {
     });
   }
   document.getElementById("form-brief").elements.coach_brief.addEventListener("input", updateBriefCount);
+  document.getElementById("pen_prime_enabled")?.addEventListener("change", syncPenPrimeFields);
+  document.getElementById("reapply-priming")?.addEventListener("click", async () => {
+    const form = document.getElementById("form-insulin");
+    const message = form.querySelector(".form-message");
+    const button = document.getElementById("reapply-priming");
+    button.disabled = true;
+    message.classList.remove("error");
+    message.textContent = "Re-applying…";
+    try {
+      // Persist current form values first so re-apply uses what is on screen.
+      const fields = FORMS["form-insulin"];
+      const values = Object.fromEntries(fields.map((f) => [f, readFieldValue(form, f)]));
+      await apiPut("/settings", values);
+      await reapplyPrimingRules(message);
+      onSaved();
+    } catch (error) {
+      message.classList.add("error");
+      message.textContent = error.message;
+    } finally {
+      button.disabled = false;
+    }
+  });
 
   const mealForm = document.getElementById("form-meals");
   if (mealForm) {

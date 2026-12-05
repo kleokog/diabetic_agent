@@ -170,13 +170,22 @@ def read(path: Path) -> LibreData:
     return data
 
 
-def classify_insulin(entries: list[dict[str, Any]], long_min_units: float, priming_max_units: float,
-                     priming_window_min: int) -> None:
+def classify_insulin(
+    entries: list[dict[str, Any]],
+    long_min_units: float,
+    priming_max_units: float,
+    priming_window_min: int,
+    *,
+    pen_prime_enabled: bool = True,
+    priming_shot_count: int = 2,
+) -> None:
     """Fix mislabelled doses and mark priming shots, in place.
 
     Doses above long_min_units are long-acting whichever column they were logged in.
-    For each pen, shots within priming_window_min of each other form one injection:
-    the largest shot is the dose and other shots of priming_max_units or less are priming.
+    For each pen, shots within priming_window_min form one injection cluster. When pen
+    priming is enabled, up to priming_shot_count *leading* shots of priming_max_units
+    or less are marked priming — but only when a later shot exists in the cluster
+    (the actual dose, which may be smaller than the test shots). Lone shots are never priming.
     """
     for entry in entries:
         units = entry["units"]
@@ -196,11 +205,18 @@ def classify_insulin(entries: list[dict[str, Any]], long_min_units: float, primi
             if shot is not None and cluster and (shot["ts"] - cluster[-1]["ts"]).total_seconds() <= priming_window_min * 60:
                 cluster.append(shot)
                 continue
-            if len(cluster) > 1:
-                dose = max(cluster, key=lambda e: e["units"])
-                for other in cluster:
-                    if other is not dose and other["units"] <= priming_max_units:
-                        other["likely_priming"] = True
+            if pen_prime_enabled and len(cluster) > 1 and priming_shot_count > 0:
+                marked = 0
+                for i, candidate in enumerate(cluster):
+                    if marked >= priming_shot_count:
+                        break
+                    # Only leading test shots that precede another shot in the cluster.
+                    if i >= len(cluster) - 1:
+                        break
+                    if candidate["units"] is None or candidate["units"] > priming_max_units:
+                        break
+                    candidate["likely_priming"] = True
+                    marked += 1
             cluster = [shot] if shot is not None else []
 
     seen: Counter = Counter()
@@ -210,9 +226,19 @@ def classify_insulin(entries: list[dict[str, Any]], long_min_units: float, primi
         entry["source_key"] = f"{base}|{seen[base]}"
 
 
+def _classify_from_settings(entries: list[dict[str, Any]], settings: dict[str, Any]) -> None:
+    classify_insulin(
+        entries,
+        settings["long_acting_min_units"],
+        settings["priming_max_units"],
+        settings["priming_window_min"],
+        pen_prime_enabled=bool(settings.get("pen_prime_enabled", True)),
+        priming_shot_count=int(settings.get("priming_shot_count") or 0),
+    )
+
+
 def summarise(conn: sqlite3.Connection, data: LibreData, settings: dict[str, Any]) -> dict[str, Any]:
-    classify_insulin(data.insulin, settings["long_acting_min_units"], settings["priming_max_units"],
-                     settings["priming_window_min"])
+    _classify_from_settings(data.insulin, settings)
     all_ts = [g["ts"] for g in data.glucose] + [i["ts"] for i in data.insulin]
     start, end = (min(all_ts), max(all_ts)) if all_ts else (None, None)
 
@@ -260,6 +286,8 @@ def summarise(conn: sqlite3.Connection, data: LibreData, settings: dict[str, Any
             "reclassified": sum(1 for i in data.insulin if i["reclassified"]),
             "long_acting_min_units": settings["long_acting_min_units"],
             "priming_max_units": settings["priming_max_units"],
+            "priming_shot_count": int(settings.get("priming_shot_count") or 0),
+            "pen_prime_enabled": bool(settings.get("pen_prime_enabled", True)),
         },
         "problems": {
             "unreadable_time": data.problems["unreadable_time"],
@@ -267,6 +295,74 @@ def summarise(conn: sqlite3.Connection, data: LibreData, settings: dict[str, Any
         },
         "ignored": {"sensor_events": data.ignored["sensor_events"]},
     }
+
+
+def _serial_from_row(row: sqlite3.Row) -> str:
+    key = row["source_key"] or ""
+    if key:
+        return key.split("|", 1)[0]
+    device = (row["device"] or "").strip()
+    if device.lower().startswith("pen "):
+        return device[4:].strip()
+    return device or "unknown"
+
+
+def reapply_priming(conn: sqlite3.Connection, settings: dict[str, Any]) -> dict[str, int]:
+    """Re-run priming / long-acting classification on all stored Libre insulin rows."""
+    rows = conn.execute(
+        "SELECT id, ts, units, logged_kind, kind, device, source_key, likely_priming, excluded, reclassified "
+        "FROM insulin WHERE source = 'libre' ORDER BY ts"
+    ).fetchall()
+    if not rows:
+        return {"updated": 0, "priming": 0, "doses": 0}
+
+    entries: list[dict[str, Any]] = []
+    for row in rows:
+        logged_kind = row["logged_kind"] or row["kind"] or "rapid"
+        device = row["device"] or ""
+        entries.append(
+            {
+                "id": row["id"],
+                "ts": datetime.fromisoformat(row["ts"]),
+                "units": row["units"],
+                "logged_kind": logged_kind,
+                "device": device,
+                "serial": _serial_from_row(row),
+                "is_pen": device != LIBRELINK_APP and bool(device or row["source_key"]),
+                "source_key": row["source_key"],
+            }
+        )
+
+    _classify_from_settings(entries, settings)
+
+    updated = 0
+    priming = 0
+    doses = 0
+    with conn:
+        for entry in entries:
+            is_prime = bool(entry["likely_priming"])
+            excluded = 1 if is_prime else 0
+            if is_prime:
+                priming += 1
+            else:
+                doses += 1
+            cur = conn.execute(
+                "UPDATE insulin SET kind = ?, likely_priming = ?, excluded = ?, reclassified = ? WHERE id = ? "
+                "AND (kind != ? OR likely_priming != ? OR excluded != ? OR reclassified != ?)",
+                (
+                    entry["kind"],
+                    int(is_prime),
+                    excluded,
+                    int(entry["reclassified"]),
+                    entry["id"],
+                    entry["kind"],
+                    int(is_prime),
+                    excluded,
+                    int(entry["reclassified"]),
+                ),
+            )
+            updated += cur.rowcount
+    return {"updated": updated, "priming": priming, "doses": doses}
 
 
 def commit(conn: sqlite3.Connection, data: LibreData, batch_id: int, include: set[str],

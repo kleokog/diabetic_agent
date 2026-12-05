@@ -101,7 +101,23 @@ def lifestyle():
         return jsonify({"error": "days must be an integer"}), 400
     if days not in (7, 14, 30, 90):
         return jsonify({"error": "days must be 7, 14, 30 or 90"}), 400
-    return jsonify(analytics.lifestyle_summary(g.db, days=days, target_high=settings["target_high"]))
+    return jsonify(
+        analytics.lifestyle_summary(
+            g.db,
+            days=days,
+            target_high=settings["target_high"],
+            settings=settings,
+        )
+    )
+
+
+@api.post("/insulin/reapply-priming")
+def insulin_reapply_priming():
+    """Re-run pen priming / long-acting rules on stored Libre insulin."""
+    from .importers import libre
+
+    settings = db.get_settings(g.db)
+    return jsonify(libre.reapply_priming(g.db, settings))
 
 
 def _coach_days_arg(raw: str | None, default: str = "7"):

@@ -307,8 +307,12 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     },
     "occasion_gap_min": 45,
     "long_acting_min_units": 25,
+    "pen_prime_enabled": True,
+    "priming_shot_count": 2,
     "priming_max_units": 2,
     "priming_window_min": 5,
+    # Fat grams above this count 1:1 toward effective carbs for observed I:C.
+    "fat_carb_threshold_g": 15,
     "cv_unstable_pct": 36,
     "coach_brief": "",
     # LibreLinkUp (unofficial API) — share LibreLink → LibreLinkUp, then sync ~12h CGM.
@@ -317,8 +321,15 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "librelinkup_patient_id": "",
 }
 
-INTEGER_SETTINGS = {"target_low", "target_high", "occasion_gap_min", "priming_window_min"}
-NUMBER_SETTINGS = {"long_acting_min_units", "priming_max_units", "cv_unstable_pct"}
+INTEGER_SETTINGS = {
+    "target_low",
+    "target_high",
+    "occasion_gap_min",
+    "priming_window_min",
+    "priming_shot_count",
+}
+NUMBER_SETTINGS = {"long_acting_min_units", "priming_max_units", "cv_unstable_pct", "fat_carb_threshold_g"}
+BOOLEAN_SETTINGS = {"pen_prime_enabled"}
 
 
 def db_path() -> Path:
@@ -372,6 +383,11 @@ def validate_settings(values: dict[str, Any], current: dict[str, Any] | None = N
             value = int(value)
         elif key in NUMBER_SETTINGS:
             value = float(value)
+        elif key in BOOLEAN_SETTINGS:
+            if isinstance(value, str):
+                value = value.strip().lower() in ("1", "true", "yes", "on")
+            else:
+                value = bool(value)
         elif key in ("carb_ratio", "correction_factor"):
             value = float(value) if value not in (None, "") else None
         elif key == "default_meal_times":
@@ -397,6 +413,10 @@ def validate_settings(values: dict[str, Any], current: dict[str, Any] | None = N
         raise ValueError("The priming size must be between 0 and 5 units")
     if not 1 <= merged["priming_window_min"] <= 30:
         raise ValueError("The priming window must be between 1 and 30 minutes")
+    if not 0 <= merged["priming_shot_count"] <= 5:
+        raise ValueError("Test shots before the dose must be between 0 and 5")
+    if not 0 <= merged["fat_carb_threshold_g"] <= 100:
+        raise ValueError("The fat-as-carb threshold must be between 0 and 100 grams")
     if not 20 <= merged["cv_unstable_pct"] <= 50:
         raise ValueError("The CV unstable threshold must be between 20 and 50%")
     if "coach_brief" in clean and len(clean["coach_brief"] or "") > 4000:

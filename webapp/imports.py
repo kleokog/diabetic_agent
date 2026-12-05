@@ -47,6 +47,8 @@ def _detect(path: Path) -> str | None:
         return "whoop_workouts"
     if whoop.is_cycles_export(head):
         return "whoop_cycles"
+    if whoop.is_journal_export(head):
+        return "whoop_journal"
     return None
 
 
@@ -79,6 +81,8 @@ def _preview_for(fmt: str, path: Path, conn, settings: dict) -> dict:
         return whoop.summarise_workouts(conn, whoop.read_workouts(path))
     if fmt == "whoop_cycles":
         return whoop.summarise_cycles(conn, whoop.read_cycles(path))
+    if fmt == "whoop_journal":
+        return whoop.summarise_journal(conn, whoop.read_journal(path))
     raise ValueError(f"Unknown format: {fmt}")
 
 
@@ -112,6 +116,9 @@ def _commit_for(fmt: str, path: Path, conn, batch_id: int, include: set[str], in
     if fmt == "whoop_cycles":
         data = whoop.read_cycles(path)
         return whoop.commit_cycles(conn, data.rows, batch_id, include, from_date)
+    if fmt == "whoop_journal":
+        data = whoop.read_journal(path)
+        return whoop.commit_journal(conn, data.rows, batch_id, include, from_date)
     raise ValueError(f"Unknown format: {fmt}")
 
 
@@ -131,7 +138,7 @@ def preview():
     if file_format is None:
         path.unlink(missing_ok=True)
         return jsonify({
-            "error": "This file isn't recognised. Supported: LibreLink, Cronometer servings/daily summary, Whoop sleeps/workouts/physiological cycles.",
+            "error": "This file isn't recognised. Supported: LibreLink, Cronometer servings/daily summary, Whoop sleeps/workouts/physiological cycles/journal.",
         }), 400
 
     (UPLOAD_DIR / f"{token}.json").write_text(json.dumps({"file_name": upload.filename, "format": file_format}))

@@ -2,8 +2,11 @@ import { formatTime, minutesOfDay } from "./format.js";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 const MAX_GAP_MINUTES = 40;
-const PADDING = { top: 14, right: 12, bottom: 26, left: 34 };
-const BASE_HEIGHT = 240;
+const PADDING = { top: 28, right: 12, bottom: 26, left: 34 };
+const EVENT_ICON = 16;
+const MEAL_BADGE_W = 28;
+const MEAL_BADGE_H = 20;
+const BASE_HEIGHT = 248;
 const MARKER_WIDTH = 26;
 const MARKER_ROW_HEIGHT = 20;
 
@@ -20,6 +23,55 @@ function cssVar(name) {
 function isWalking(activity) {
   const name = String(activity || "").trim().toLowerCase();
   return name === "walking" || name === "walk" || name === "hike" || name === "hiking" || name.includes("walk");
+}
+
+function mealBadgeLetter(label) {
+  const name = String(label || "Meal").trim().toLowerCase();
+  if (name.startsWith("breakfast") || name === "b") return "B";
+  if (name.startsWith("lunch") || name === "l") return "L";
+  if (name.startsWith("dinner") || name === "d") return "D";
+  if (name.startsWith("snack") || name === "s") return "S";
+  return (label || "M").trim().charAt(0).toUpperCase() || "M";
+}
+
+function appendMealMark(svg, px, label) {
+  // Letter chips (B/L/D) stay readable at chart scale; tiny cutlery icons do not.
+  const group = el("g", {
+    class: "event-mark event-meal",
+    transform: `translate(${(px - MEAL_BADGE_W / 2).toFixed(1)}, 3)`,
+  });
+  group.append(el("rect", {
+    class: "event-mark-bg",
+    x: 0, y: 0, width: MEAL_BADGE_W, height: MEAL_BADGE_H, rx: 6,
+  }));
+  const letter = el("text", {
+    class: "event-mark-letter",
+    x: MEAL_BADGE_W / 2,
+    y: 14.5,
+    "text-anchor": "middle",
+  });
+  letter.textContent = mealBadgeLetter(label);
+  group.append(letter);
+  svg.append(group);
+}
+
+function appendActivityMark(svg, px, kind) {
+  const group = el("g", {
+    class: `event-mark event-${kind}`,
+    transform: `translate(${(px - EVENT_ICON / 2).toFixed(1)}, 5)`,
+  });
+  group.append(el("circle", {
+    class: "event-mark-bg",
+    cx: EVENT_ICON / 2,
+    cy: EVENT_ICON / 2,
+    r: EVENT_ICON / 2 + 1,
+  }));
+  group.append(el("use", {
+    href: kind === "walk" ? "#i-walk" : "#i-dumbbell",
+    width: String(EVENT_ICON),
+    height: String(EVENT_ICON),
+  }));
+  svg.append(group);
 }
 
 /**
@@ -148,24 +200,8 @@ export function renderDayChart(container, tooltip, {
       class: `event-line event-${mark.kind}`,
       x1: px, x2: px, y1: PADDING.top, y2: plotBottom,
     }));
-    if (mark.kind === "meal") {
-      svg.append(el("polygon", {
-        class: "event-mark event-meal",
-        points: `${px},${PADDING.top + 2} ${px - 5},${PADDING.top + 12} ${px + 5},${PADDING.top + 12}`,
-      }));
-    } else {
-      const iconSize = 14;
-      const group = el("g", {
-        class: `event-mark event-${mark.kind}`,
-        transform: `translate(${(px - iconSize / 2).toFixed(1)}, ${PADDING.top})`,
-      });
-      group.append(el("use", {
-        href: mark.kind === "walk" ? "#i-walk" : "#i-dumbbell",
-        width: String(iconSize),
-        height: String(iconSize),
-      }));
-      svg.append(group);
-    }
+    if (mark.kind === "meal") appendMealMark(svg, px, mark.label);
+    else appendActivityMark(svg, px, mark.kind);
   }
 
   for (const marker of markers) {

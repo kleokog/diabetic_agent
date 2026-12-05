@@ -1,4 +1,4 @@
-"""Whoop data-export CSVs: sleeps, workouts, physiological cycles."""
+"""Whoop data-export CSVs: sleeps, workouts, physiological cycles, journal."""
 
 from __future__ import annotations
 
@@ -9,6 +9,16 @@ from dataclasses import dataclass, field
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any
+
+# Map Whoop journal questions → short tags stored on wellbeing rows.
+JOURNAL_TAG_MAP = {
+    "experienced stress?": "stress",
+    "experienced tingling or numbness in extremities?": "tingling",
+    "consumed caffeine?": "caffeine",
+    "have any alcoholic drinks?": "alcohol",
+    "ate food close to bedtime?": "late_food",
+    "read (non-screened device) while in bed?": "read_in_bed",
+}
 
 
 def is_sleeps_export(head_lines: list[str]) -> bool:
@@ -24,6 +34,11 @@ def is_workouts_export(head_lines: list[str]) -> bool:
 def is_cycles_export(head_lines: list[str]) -> bool:
     head = "".join(head_lines).lower()
     return "recovery score" in head and "heart rate variability" in head and "day strain" in head
+
+
+def is_journal_export(head_lines: list[str]) -> bool:
+    head = "".join(head_lines).lower()
+    return "question text" in head and "answered yes" in head and "cycle start time" in head
 
 
 def _parse_ts(value: str) -> datetime | None:
@@ -67,6 +82,11 @@ class WhoopWorkouts:
 
 @dataclass
 class WhoopCycles:
+    rows: list[dict[str, Any]] = field(default_factory=list)
+
+
+@dataclass
+class WhoopJournal:
     rows: list[dict[str, Any]] = field(default_factory=list)
 
 
@@ -242,6 +262,83 @@ def summarise_cycles(conn: sqlite3.Connection, data: WhoopCycles) -> dict[str, A
     }
 
 
+def read_journal(path: Path) -> WhoopJournal:
+    """Collapse one cycle's yes/no answers into a single wellbeing-shaped row."""
+    by_cycle: dict[datetime, dict[str, Any]] = {}
+    with open(path, encoding="utf-8-sig", newline="") as handle:
+        for row in csv.DictReader(handle):
+            start = _parse_ts(row.get("Cycle start time", ""))
+            if start is None:
+                continue
+            bucket = by_cycle.setdefault(
+                start,
+                {
+                    "ts": start,
+                    "tags": [],
+                    "stress": None,
+                    "notes": [],
+                    "answers": {},
+                },
+            )
+            question = (row.get("Question text") or "").strip()
+            yes = _boolish(row.get("Answered yes"))
+            note = (row.get("Notes") or "").strip()
+            bucket["answers"][question] = yes
+            tag = JOURNAL_TAG_MAP.get(question.lower())
+            if yes and tag and tag not in bucket["tags"]:
+                bucket["tags"].append(tag)
+            if tag == "stress":
+                bucket["stress"] = 1 if yes else 0
+            if note:
+                bucket["notes"].append(f"{tag or question}: {note}")
+    data = WhoopJournal()
+    for start in sorted(by_cycle):
+        row = by_cycle[start]
+        data.rows.append(
+            {
+                "ts": row["ts"],
+                "stress": row["stress"],
+                "tags": row["tags"],
+                "note": "; ".join(row["notes"]) if row["notes"] else None,
+                "raw": row["answers"],
+            }
+        )
+    return data
+
+
+def summarise_journal(conn: sqlite3.Connection, data: WhoopJournal) -> dict[str, Any]:
+    existing = {
+        r["ts"]
+        for r in conn.execute("SELECT ts FROM wellbeing WHERE source = 'whoop'")
+    }
+    ts = [r["ts"] for r in data.rows]
+    tag_counts: dict[str, int] = {}
+    for row in data.rows:
+        for tag in row["tags"]:
+            tag_counts[tag] = tag_counts.get(tag, 0) + 1
+    detail = ", ".join(f"{k} {v}d" for k, v in sorted(tag_counts.items(), key=lambda item: -item[1])[:4])
+    return {
+        "format": "whoop_journal",
+        "format_label": "Whoop journal",
+        "unit": "",
+        "start": min(ts).isoformat() if ts else None,
+        "end": max(ts).isoformat() if ts else None,
+        "items": [
+            {
+                "key": "wellbeing",
+                "label": "Journal days",
+                "count": len(data.rows),
+                "new": sum(1 for r in data.rows if r["ts"].isoformat() not in existing),
+                "detail": detail or "Habit / symptom check-ins",
+            }
+        ],
+        "insulin": None,
+        "problems": {},
+        "ignored": {},
+        "_rows": data.rows,
+    }
+
+
 def commit_sleeps(conn: sqlite3.Connection, rows: list[dict[str, Any]], batch_id: int, include: set[str], from_date: date | None) -> dict[str, int]:
     if "sleep" not in include:
         return {}
@@ -341,3 +438,33 @@ def commit_cycles(conn: sqlite3.Connection, rows: list[dict[str, Any]], batch_id
         if conn.total_changes > before:
             count += 1
     return {"physiology": count}
+
+
+def commit_journal(conn: sqlite3.Connection, rows: list[dict[str, Any]], batch_id: int, include: set[str], from_date: date | None) -> dict[str, int]:
+    if "wellbeing" not in include:
+        return {}
+    existing = {
+        r["ts"]
+        for r in conn.execute("SELECT ts FROM wellbeing WHERE source = 'whoop'")
+    }
+    count = 0
+    for row in rows:
+        if from_date and row["ts"].date() < from_date:
+            continue
+        ts = row["ts"].isoformat()
+        if ts in existing:
+            continue
+        conn.execute(
+            "INSERT INTO wellbeing (ts, mood, stress, energy, tags, note, source, import_batch_id) "
+            "VALUES (?, NULL, ?, NULL, ?, ?, 'whoop', ?)",
+            (
+                ts,
+                row["stress"],
+                json.dumps(row["tags"]),
+                row["note"],
+                batch_id,
+            ),
+        )
+        existing.add(ts)
+        count += 1
+    return {"wellbeing": count}
