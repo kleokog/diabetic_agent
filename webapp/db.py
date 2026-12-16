@@ -268,7 +268,11 @@ CREATE UNIQUE INDEX idx_measurements_unique ON measurements(date, metric, source
 CREATE UNIQUE INDEX idx_occasions_libre ON eating_occasions(start, source) WHERE source = 'libre';
 """
 
-MIGRATIONS: list[tuple[int, str]] = [(1, SCHEMA_V1), (2, SCHEMA_V2)]
+SCHEMA_V3 = """
+ALTER TABLE food_items ADD COLUMN role TEXT NOT NULL DEFAULT 'food';
+"""
+
+MIGRATIONS: list[tuple[int, str]] = [(1, SCHEMA_V1), (2, SCHEMA_V2), (3, SCHEMA_V3)]
 
 DEFAULT_SETTINGS: dict[str, Any] = {
     "name": "",
@@ -355,6 +359,11 @@ def migrate(conn: sqlite3.Connection) -> int:
                 conn.executescript(sql)
                 conn.execute(f"PRAGMA user_version = {version}")
             current = version
+    if current >= 3:
+        from .corrections import tag_existing
+
+        with conn:
+            tag_existing(conn)
     return current
 
 

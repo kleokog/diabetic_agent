@@ -4,7 +4,7 @@
   <aside class="rail" aria-label="Main navigation">
     <div class="brand">
       <span class="brand-mark" aria-hidden="true"></span>
-      <span class="brand-name">Glucose Coach</span>
+      <span class="brand-name">DiaBeatThis</span>
     </div>
     <nav class="rail-nav">
       <a href="#today" class="nav-item" data-nav="today"><svg class="icon"><use href="#i-today"/></svg><span>Today</span></a>
@@ -431,7 +431,7 @@
         <div>
           <p class="eyebrow">Coach</p>
           <h1>Day feedback</h1>
-          <p class="muted" id="coach-day-subtitle">Meal-centred review for one day</p>
+          <p class="muted" id="coach-day-subtitle">08:00 → next 08:00 (overnight with that day)</p>
         </div>
         <div class="day-nav">
           <button type="button" class="icon-btn" id="coach-day-prev" aria-label="Previous day"><svg class="icon"><use href="#i-chevron-left"/></svg></button>
@@ -462,6 +462,17 @@
         <ul class="coach-meal-list" id="coach-meal-list"></ul>
       </article>
 
+      <article class="card" id="coach-correction-card" hidden>
+        <header class="card-head">
+          <div>
+            <p class="card-label">Glucose treatments</p>
+            <h2>Tablets this window</h2>
+            <p class="muted">Fast sugar used to correct a low. Not counted as a meal.</p>
+          </div>
+        </header>
+        <ul class="coach-meal-list" id="coach-correction-list"></ul>
+      </article>
+
       <div id="coach-day-list" class="coach-list" aria-live="polite"></div>
 
       <details class="coach-period-details">
@@ -483,11 +494,68 @@
 
     <!-- Journal -->
     <section class="view" data-view="journal" hidden>
-      <header class="view-head"><div><p class="eyebrow">Journal</p><h1>Everything you logged</h1></div></header>
-      <article class="card empty-card">
-        <svg class="icon empty-icon"><use href="#i-journal"/></svg>
-        <h2>Coming next</h2>
-        <p class="empty-text">A timeline of glucose events, insulin, eating, workouts, sleep and check-ins, with edit and delete.</p>
+      <header class="view-head">
+        <div>
+          <p class="eyebrow">Journal</p>
+          <h1>Journal</h1>
+          <p class="muted">Mood for the coach, and glucose tablets (Dextro Energy and similar) used to treat a low. The same tablets are picked up if you log them in Cronometer.</p>
+        </div>
+      </header>
+
+      <form class="card settings-card" id="checkin-form" novalidate>
+        <header class="card-head"><div><h2>How stressed did you feel?</h2><p class="muted">Self-report for the coach — not a medical score.</p></div></header>
+        <label class="field"><span class="field-label">Emotional stress</span>
+          <select name="emotional_stress" required>
+            <option value="0">None</option>
+            <option value="1">Mild</option>
+            <option value="2" selected>Moderate</option>
+            <option value="3">High</option>
+          </select>
+        </label>
+        <label class="field"><span class="field-label">Mood (optional)</span>
+          <select name="mood">
+            <option value="">—</option>
+            <option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option>
+          </select>
+        </label>
+        <label class="check"><input type="checkbox" name="work_stress" /><span>Related to work</span></label>
+        <label class="field"><span class="field-label">Note (optional)</span>
+          <input type="text" name="note" maxlength="500" placeholder="e.g. tough Friday deadline, meetings all day" />
+        </label>
+        <div class="form-foot">
+          <p class="form-message" id="checkin-message" hidden></p>
+          <button type="submit" class="btn btn-primary">Save check-in</button>
+        </div>
+      </form>
+
+      <article class="card settings-card">
+        <header class="card-head"><div><h2>Recent check-ins</h2></div></header>
+        <ul class="life-insights" id="checkin-list"></ul>
+      </article>
+
+      <form class="card settings-card" id="correction-form" novalidate>
+        <header class="card-head"><div><h2>Glucose tablet</h2><p class="muted">Log Dextro Energy or another fast sugar you took for a low. Cronometer entries named the same way are imported too.</p></div></header>
+        <label class="field"><span class="field-label">When</span>
+          <input type="datetime-local" name="ts" required />
+        </label>
+        <label class="field"><span class="field-label">Product</span>
+          <input type="text" name="name" value="Dextro Energy" maxlength="120" required />
+        </label>
+        <label class="field"><span class="field-label">Tablets</span>
+          <input type="number" name="tablets" min="1" max="30" step="1" value="1" />
+        </label>
+        <label class="field"><span class="field-label">Carbs (g, optional)</span>
+          <input type="number" name="carbs" min="0" max="120" step="0.1" placeholder="leave blank if unknown" />
+        </label>
+        <div class="form-foot">
+          <p class="form-message" id="correction-message" hidden></p>
+          <button type="submit" class="btn btn-primary">Save tablet</button>
+        </div>
+      </form>
+
+      <article class="card settings-card">
+        <header class="card-head"><div><h2>Recent tablets</h2></div></header>
+        <ul class="life-insights" id="correction-list"></ul>
       </article>
     </section>
 
@@ -702,7 +770,16 @@
       <button type="button" class="log-tile" disabled><svg class="icon"><use href="#i-pen"/></svg><span>Insulin</span><small>Coming next</small></button>
       <button type="button" class="log-tile" disabled><svg class="icon"><use href="#i-meal"/></svg><span>Food</span><small>Coming next</small></button>
       <button type="button" class="log-tile" disabled><svg class="icon"><use href="#i-activity"/></svg><span>Activity</span><small>Coming next</small></button>
-      <button type="button" class="log-tile" disabled><svg class="icon"><use href="#i-mood"/></svg><span>Check-in</span><small>Coming next</small></button>
+      <button type="button" class="log-tile" id="log-correction">
+        <svg class="icon"><use href="#i-drop"/></svg>
+        <span>Glucose tablet</span>
+        <small>Dextro Energy and similar</small>
+      </button>
+      <button type="button" class="log-tile" id="log-checkin">
+        <svg class="icon"><use href="#i-mood"/></svg>
+        <span>Check-in</span>
+        <small>Emotional / work stress</small>
+      </button>
     </div>
     <p class="form-message" id="log-sheet-message" hidden></p>
   </div>

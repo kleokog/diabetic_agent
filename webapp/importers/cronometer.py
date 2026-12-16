@@ -11,6 +11,8 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from ..corrections import is_correction_food
+
 NUTRIENT_COLS = {
     "carbs": "Carbs (g)",
     "net_carbs": "Net Carbs (g)",
@@ -258,43 +260,56 @@ def commit_servings(
             (start_s, end_s),
         ).fetchone()
         if exists:
-            continue
-        nutrition = _nutrition_for_occasion(occ, group_map)
-        cur = conn.execute(
-            "INSERT INTO eating_occasions (start, end, label, groups, carbs, net_carbs, fibre, sugar, protein, fat, "
-            "alcohol, kcal, nutrition_basis, source, import_batch_id) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'cronometer', ?)",
-            (
-                start_s,
-                end_s,
-                occ["label"],
-                json.dumps(occ["groups"]),
-                nutrition.get("carbs"),
-                nutrition.get("net_carbs"),
-                nutrition.get("fibre"),
-                nutrition.get("sugar"),
-                nutrition.get("protein"),
-                nutrition.get("fat"),
-                nutrition.get("alcohol"),
-                nutrition.get("kcal"),
-                nutrition.get("nutrition_basis", "none"),
-                batch_id,
-            ),
-        )
-        occasion_id = cur.lastrowid
-        counts["occasions"] += 1
-        for item in occ["items"]:
-            conn.execute(
-                "INSERT INTO food_items (ts, name, amount, category, grp, occasion_id, nutrition_basis, source, import_batch_id) "
-                "VALUES (?, ?, ?, ?, ?, ?, 'none', 'cronometer', ?)",
+            occasion_id = exists["id"]
+        else:
+            nutrition = _nutrition_for_occasion(occ, group_map)
+            cur = conn.execute(
+                "INSERT INTO eating_occasions (start, end, label, groups, carbs, net_carbs, fibre, sugar, protein, fat, "
+                "alcohol, kcal, nutrition_basis, source, import_batch_id) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'cronometer', ?)",
                 (
-                    item["ts"].isoformat(),
+                    start_s,
+                    end_s,
+                    occ["label"],
+                    json.dumps(occ["groups"]),
+                    nutrition.get("carbs"),
+                    nutrition.get("net_carbs"),
+                    nutrition.get("fibre"),
+                    nutrition.get("sugar"),
+                    nutrition.get("protein"),
+                    nutrition.get("fat"),
+                    nutrition.get("alcohol"),
+                    nutrition.get("kcal"),
+                    nutrition.get("nutrition_basis", "none"),
+                    batch_id,
+                ),
+            )
+            occasion_id = cur.lastrowid
+            counts["occasions"] += 1
+        for item in occ["items"]:
+            role = "correction" if is_correction_food(item["name"]) else "food"
+            # An already-imported meal still accepts new glucose tablets (Dextro and similar).
+            if exists and role != "correction":
+                continue
+            ts_s = item["ts"].isoformat()
+            dup = conn.execute(
+                "SELECT 1 FROM food_items WHERE occasion_id = ? AND ts = ? AND name = ?",
+                (occasion_id, ts_s, item["name"]),
+            ).fetchone()
+            if dup:
+                continue
+            conn.execute(
+                "INSERT INTO food_items (ts, name, amount, category, grp, occasion_id, nutrition_basis, source, import_batch_id, role) "
+                "VALUES (?, ?, ?, ?, ?, ?, 'none', 'cronometer', ?, ?)",
+                (
+                    ts_s,
                     item["name"],
                     item["amount"],
                     item["category"],
                     item["grp"],
                     occasion_id,
                     batch_id,
+                    role,
                 ),
             )
             counts["food_items"] += 1

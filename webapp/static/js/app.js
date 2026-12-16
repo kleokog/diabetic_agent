@@ -1,5 +1,6 @@
 import { ensureCoach, initCoach, loadCoach } from "./coach.js";
 import { initImports, loadImportHistory, showImportView } from "./imports.js";
+import { ensureJournal, initJournal } from "./journal.js";
 import { ensureLifestyle, initLifestyle, loadLifestyle } from "./lifestyle.js";
 import { initSettings, loadSettings } from "./settings.js";
 import { ensureTrends, initTrends, loadTrends } from "./trends.js";
@@ -26,6 +27,7 @@ function showView() {
   if (name === "trends") ensureTrends().catch(showError);
   if (name === "lifestyle") ensureLifestyle().catch(showError);
   if (name === "coach") ensureCoach().catch(showError);
+  if (name === "journal") ensureJournal();
   if (name === "settings") {
     loadSettings().catch(showError);
     loadImportHistory().catch(showError);
@@ -60,6 +62,15 @@ function initSheet() {
   document.getElementById("log-import")?.addEventListener("click", () => {
     close();
     window.location.hash = "import";
+  });
+  document.getElementById("log-checkin")?.addEventListener("click", () => {
+    close();
+    window.location.hash = "journal";
+  });
+  document.getElementById("log-correction")?.addEventListener("click", () => {
+    close();
+    window.location.hash = "journal";
+    document.getElementById("correction-form")?.scrollIntoView({ block: "start" });
   });
   document.getElementById("log-sync-libre")?.addEventListener("click", async () => {
     if (!message) return;
@@ -96,6 +107,7 @@ initToday();
 initTrends();
 initLifestyle();
 initCoach();
+initJournal();
 initSettings(() => {
   loadToday().catch(showError);
   loadTrends().catch(showError);

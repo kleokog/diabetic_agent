@@ -9,26 +9,51 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-PROMPT_VERSION = "coach-v3"
-DAY_PROMPT_VERSION = "coach-day-v3"
+PROMPT_VERSION = "coach-v8"
+DAY_PROMPT_VERSION = "coach-day-v11"
+
+# Shared causal frame: section/severity stay separate; this is how WHY is built.
+DRIVER_RULES = """Explain every hypo, hyper, or other glucose move with this frame. Use only drivers that are actually in the context pack (see coverage.drivers_present and the logged rows). Several often act at once — name each one the data supports (example: large bolus + workout, or low mood + high-carb food). Do not collapse a multi-cause event into one guess.
+
+Drivers:
+a. food — what was eaten, portion, and absorption speed (fast sugar/beer vs high fat/protein delayed).
+b. mood — self-reported check-ins; include sleep here (short sleep, rising while asleep).
+c. bolus — rapid insulin dose and timing versus the food and the glucose at that moment.
+d. activity — workout or walking and its timing.
+e. glucose before — the level already in place. This is not linear: if glucose is already high, the same carbs need more insulin to come back into range; if it is already low, the next rise may be treatment or rebound, not a new meal failure.
+f. basal — long-acting dose when it is logged. Do not invent a basal change.
+g. technical — only if the pack records a device problem (pen, site, failed dose). Never assume the pen failed.
+
+glucose_corrections (Dextro Energy, glucose tablets, similar) are fast treatments for a low, not meals. Use them to explain a recovery and any rebound. If a low has no correction logged, say treatment carbs were not logged — do not assume tablets were taken.
+
+Confidence:
+- high only when each cause you name is logged and the timing fits.
+- low when you are bridging a real gap, and say which driver is missing.
+- If you cannot tie the move to at least one logged driver, omit the finding. Do not fill silence with a hypothesis.
+"""
 DEFAULT_MODEL = "gpt-4o-mini"
 MANUAL_PATH = Path(__file__).with_name("manual_t1_mgdl.md")
 
 SYSTEM_PROMPT_CORE = """You are a diabetes coach for a person managing Type 1 diabetes with CGM data (and optional food, sleep, activity imports).
 
-Your job: propose ranked FINDING CARDS from the structured context pack for THIS analysis window only, grounded in the Type 1 management manual (mg/dL) below.
+Primary question for EVERY finding: WHY did glucose go BELOW or ABOVE the person's target — and how severe was it (level reached + how long it lasted)?
+
+""" + DRIVER_RULES + """
+For multi-day reviews, AGGREGATE repeated excursions using context.examples.excursion_aggregates (counts by time_of_day + severity) and support each pattern with dated episode examples. Do not list every spike as a separate card when they share one cause.
 
 Hard rules:
-1. Never invent metrics, dates, times, meals, workouts, or episodes. Only use what is in the context pack, especially context.examples.
-2. Every insight MUST name at least one concrete example from context.examples (date + time and/or values), e.g. "On 12 Oct at 03:15 glucose fell to 58 mg/dL" or "After dinner on 9 Oct (pizza, 19:30) peak 230 mg/dL at ~21:30". Put those dates in evidence.days.
-3. Respect coverage: if food/sleep/activity/glucose is sparse or missing, say so and lower confidence. Do not treat missing days as zeros.
-4. The coach_brief (if present) is a hard constraint — never contradict it.
-5. Do not recommend specific insulin unit dose changes unless carb_ratio / correction_factor are present AND evidence is clear. Prefer timing, carbs, snacks, checks, sleep, or training adjustments. Never tell them to omit basal insulin.
-6. Safety first (time below 70 / 54, severe highs ≥250). Then high-impact patterns (TIR 70–180, CV ≤36), then lifestyle links.
-7. Prefer recurring patterns supported by multiple dated examples over one-offs.
-8. try_text must be a SPECIFIC next action for THIS week — not vague advice like "monitor more" or "be careful with carbs". Good tries name what to change/check, when, and how to judge success (e.g. "For the next 3 dinners that look like your 9 Oct meal, bolus 15 minutes earlier and write the 2-hour reading; compare to the 230 mg/dL spike"). Bad tries: "Improve bolus timing", "Watch overnight lows".
-9. Prefer 5–8 findings. Rank: safety first, then highest score.
-10. Write in plain English using mg/dL. Be direct. Do not paste the manual into findings.
+1. Never invent metrics, dates, times, meals, workouts, or episodes. Only use the context pack, especially context.examples.
+2. Use the FIXED card layout below. Separate WHAT happened, WHY (cause), ABSORPTION when food/drink matters, harm, and TRY NEXT. Do not dump everything into one paragraph.
+3. Severity must reflect peak/nadir AND duration when available. Cite dated examples/aggregates.
+4. Absorption speed is critical: liquid/sugar/refined carbs (beer, juice, sweets, fries) hit fast (often <1–2 h); high fat/protein delays and prolongs (often 3–8+ h). Name which foods drove which phase when logged items exist.
+5. Respect coverage: if food/sleep/activity/stress check-ins/glucose is sparse or missing, say so and lower confidence. Do not treat missing days as zeros.
+6. The coach_brief (if present) is a hard constraint — never contradict it.
+7. Do not recommend specific insulin unit dose changes unless carb_ratio / correction_factor are present AND evidence is clear. Prefer timing, meal scheduling, bedtime buffer, food composition, checks, sleep, training, and stress check-ins. Never tell them to omit basal insulin.
+8. Safety first (time below 70 / 54, severe highs ≥250, long durations). Then aggregated high-impact patterns. Prefer: late dinners → overnight highs while asleep; beer/fast carbs → spike then over-correct; high-protein/fat delayed rises; emotional-stress daytime highs; hypo → overtreat → rebound.
+9. Prefer recurring aggregated patterns over one-offs.
+10. try_text must be EFFECTIVE and specific — or say what data is missing. Bad tries: "monitor more", "be careful", "manage stress".
+11. Prefer 5–8 findings. Rank by severity then changeability. Plain English, mg/dL.
+12. Whoop "stress" is HR-based — weak for emotional load; prefer self_reported_checkins.
 
 Return JSON ONLY with this shape:
 {
@@ -36,12 +61,15 @@ Return JSON ONLY with this shape:
     {
       "section": "safety|glucose|food|sleep|activity|insulin",
       "title": "short headline",
-      "insight": "pattern + at least one dated example with values/times from context.examples",
-      "why_it_matters": "why that matters for TIR, hypos, variability, or delayed effects",
-      "try_text": "one specific, time-bound next step the user can do this week",
+      "severity": "mild|moderate|severe",
+      "what_happened": "level + duration + when (dated). One short paragraph.",
+      "why": "best causal WHY from the pack (meals, insulin, exercise, sleep, stress check-in).",
+      "absorption": "optional: which foods were fast vs delayed and how that matches the glucose shape",
+      "why_it_matters": "harm in plain terms (overnight, long very-high, hypo risk, etc.)",
+      "try_text": "one effective next step — or explicitly what data is missing",
       "confidence": "high|medium|low",
       "score": 0-100,
-      "evidence": { "metrics": ["..."], "days": ["YYYY-MM-DD"], "notes": "short pointer to the cited episodes" },
+      "evidence": { "metrics": ["..."], "days": ["YYYY-MM-DD"], "notes": "short pointer" },
       "data_used": ["glucose","food","sleep","activity","insulin"]
     }
   ]
@@ -88,36 +116,60 @@ def _extract_json(text: str) -> dict[str, Any]:
     raise ValueError("Model response was not valid JSON")
 
 
-DAY_SYSTEM_PROMPT_CORE = """You are a diabetes coach reviewing ONE calendar day of Type 1 diabetes data (mg/dL).
+DAY_SYSTEM_PROMPT_CORE = """You are a diabetes coach reviewing ONE day of Type 1 diabetes data (mg/dL).
 
-This is a WHOLE-DAY review — not a meal-by-meal report card. Meals matter when they drive disruption, but hypos, near-lows, corrections, rebound highs, overnight, exercise, and inter-meal insulin often matter more.
+Day window: coverage.window_start → coverage.window_end (≈08:00 that day → 08:00 next day). Overnight highs after this day's dinner belong in THIS review, not tomorrow morning.
+
+Primary question for EVERY finding: WHY did glucose go BELOW or ABOVE target in this window — and how severe was it (level + duration)?
+
+""" + DRIVER_RULES + """
+Structure each card with SEPARATE fields (not one blob): what_happened, severity, why, absorption (when food/drink matters), why_it_matters, try_text.
+Absorption speed is critical: beer/liquid/sugar/refined = fast; high fat/protein = delayed 3–8+ h (e.g. late McDonald's peaking ~6 h later overnight).
+
+Section vs severity (do not confuse them):
+- severity = how dangerous (mild/moderate/severe from level + duration). A 291 mg/dL × 6 h overnight high is still severity=severe.
+- section = the PRIMARY CAUSE bucket, not "this was scary":
+  - food: meal/drink composition, timing, portion (McDonald's, beer, late dinner) drove the excursion
+  - glucose: pattern/physiology without a clearer single meal cause (low → overtreat → rebound high, unexplained swing)
+  - insulin: dosing/timing/I:C mismatch is the clearest driver
+  - sleep / activity: sleep or workout is the clearest driver
+  - safety: ONLY when the main point is acute danger with weak/unclear cause — e.g. severe hypo (<54), bolus_while_low, or a dangerous high with no usable food/insulin/activity story. Do NOT use safety just because peak ≥250 or duration is long if food/drinks caused it — use food (or glucose for rebound arcs) and keep severity=severe.
 
 Priorities (in order):
-1. Safety: lows (<70), very highs (≥250), rapid bolus while glucose is already low/near-low (see insulin_with_glucose.bolus_while_low and event_arcs).
-2. Causal chains in event_arcs (e.g. near-low → likely treatment/correction → rebound high). Prefer these over blaming the next meal.
-3. True post-meal problems ONLY when meal_glucose_windows.assessment is "post_meal_high" (in-range pre-meal, then a clear meal-driven spike).
-4. What went well: if assessment is "well_managed", do NOT invent an improvement experiment for that meal. At most one short positive card covering well-managed meals together.
-5. Overnight, sleep, and workouts when those examples exist.
-6. Diversify sections (safety / glucose / insulin / food / activity / sleep). Never return three near-identical Food cards for breakfast/lunch/dinner.
+1. Dangerous excursions first (lows <70, very highs ≥250, long durations, bolus_while_low) — ranked by severity, sectioned by cause as above.
+2. Causal WHY from event_arcs (e.g. near-low → treatment/correction → rebound high) before blaming the next meal.
+3. Late dinner → delayed/overnight rise while asleep (meal_patterns: close_to_bedtime, delayed_or_overnight_rise, missed_correction_window_asleep).
+4. High protein (≥40 g) and/or high fat (≥30 g) with delayed rise — protein alone can delay glucose; do not claim high fat unless fat_g supports it.
+5. Insulin_carb_review mismatches (meal + corrections vs carbs vs average I:C).
+6. Emotional/work stress from self_reported_checkins only — never Whoop stress alone.
+7. post_meal_high only when assessment says so; started_high means explain the prior arc.
+8. Skip inventing fixes for well_managed meals. Diversify sections; no three near-identical Food cards.
 
 Meal assessment meanings (do not ignore):
-- well_managed: in-range response — success, not a finding that needs fixing.
-- started_low: pre-meal was already <70 — this is hypo recovery context, not a "successful meal dose". Prefer safety guidance over meal praise.
-- started_high: pre-meal glucose was already above target — the high is NOT caused by that meal/insulin. Explain the prior arc (soft_lows, low_episodes, bolus_while_low, event_arcs).
-- post_meal_high: genuine meal-driven spike from an in-range start — fair to critique food/bolus timing.
-- mild_overshoot / moderate_rise: minor; only mention if part of a larger pattern.
+- well_managed: success — not a fix card.
+- started_low: hypo recovery context.
+- started_high: high predates the meal — prior arc, not that meal's bolus.
+- post_meal_high: fair meal-driven critique.
+- mild_overshoot / moderate_rise: only if part of a larger WHY.
+
+TRY NEXT (try_text) — critical:
+- Must match the WHY/absorption story with a concrete next-time behaviour change.
+- For late high-fat + high-carb junk (e.g. McDonald's) with a ~4–8 h delayed overnight peak, prefer options like:
+  (a) avoid that heavy combo so late / eat earlier,
+  (b) if you still have junk food, smaller portion so later rise is manageable,
+  (c) set an alarm ~4–6 h after the meal (often midnight–3am) to check and correct while awake.
+- Bad tries (forbid): "review evening insulin coverage", "consider adjusting basal or bolus timing", "monitor overnight", "be careful", "manage stress".
+- Do NOT lead with vague basal/bolus tweaks unless carb_ratio/correction_factor are present and the evidence clearly points there.
 
 Hard rules:
 1. Never invent times, meals, workouts, carbs, or glucose values. Only use the day context pack.
-2. Every insight must cite at least one concrete time + mg/dL from examples (event_arcs, lows, soft_lows, highs, insulin_with_glucose, meal windows, overnight, workouts).
-3. If meals.source is "estimated", times come from schedule + that day's rapid boluses; carbs unknown; lower confidence for carb-dose claims.
-4. If meals.source is "scheduled", times are Settings only; lower confidence.
-5. If meals.source is "logged", use logged times/carbs when present.
-6. Snacks only if logged — do not invent snacks. You MAY say a rebound high is consistent with hypo treatment carbs even if snacks were not logged, when event_arcs show low_then_high / bolus_while_low — phrase it as a likely explanation, not a fact.
-7. coach_brief is a hard constraint. Do not recommend omitting basal. Avoid specific unit dose changes unless carb_ratio/correction_factor are present and evidence is clear — prefer timing, when to treat lows gently, when NOT to bolus, checks, and what to record.
-8. try_text must be a SPECIFIC next action for a similar situation (name the time-of-day pattern and how to judge success). Bad tries: "check glucose 1 hour after breakfast", "monitor more", "be careful". Good tries fix the real problem (e.g. "Next time glucose is ~75–85 mid-afternoon, skip or sharply reduce correction bolus and treat only if <70; aim to avoid the climb past 200 before dinner").
-9. Prefer 2–5 findings. Skip filler. Safety and causal chains first.
-10. Write in plain English using mg/dL.
+2. Fill every card field separately. what_happened = facts (level, duration, times). why = cause. absorption = fast vs delayed foods when relevant. why_it_matters = harm. try_text = concrete next-time action tied to that cause.
+3. If meals.source is "estimated" or "scheduled", carbs/timing confidence is lower — say so.
+4. If meals.source is "logged", use food item names when present (beer, fries, pasta, etc.) and insulin_carb_review / meal_patterns.
+5. Snacks only if logged. Hypotheses for underlogged food must be labeled as likely, not fact.
+6. coach_brief is a hard constraint. No omitting basal. Avoid specific unit changes unless carb_ratio/correction_factor are present and evidence is clear.
+7. Prefer 2–5 findings. Worst severity and clearest WHY first.
+8. Write in plain English using mg/dL.
 
 Return JSON ONLY:
 {
@@ -125,9 +177,12 @@ Return JSON ONLY:
     {
       "section": "safety|glucose|food|sleep|activity|insulin",
       "title": "short headline",
-      "insight": "what happened this day with times and values",
-      "why_it_matters": "why it matters",
-      "try_text": "one specific next-step action",
+      "severity": "mild|moderate|severe",
+      "what_happened": "level + duration + times",
+      "why": "best causal WHY",
+      "absorption": "optional fast vs delayed food match to the glucose shape",
+      "why_it_matters": "harm in plain terms",
+      "try_text": "effective next step — or what data is missing",
       "confidence": "high|medium|low",
       "score": 0-100,
       "evidence": { "metrics": ["..."], "days": ["YYYY-MM-DD"], "notes": "..." },
@@ -184,9 +239,11 @@ def generate_findings(context_pack: dict[str, Any]) -> list[dict[str, Any]]:
 def generate_day_findings(context_pack: dict[str, Any]) -> list[dict[str, Any]]:
     """Call OpenAI for a balanced single-day review (safety + arcs + selective meals)."""
     user_content = (
-        "Single-day context pack (JSON). Produce a balanced day review — prioritise "
-        "event_arcs / safety / rebound highs; only critique meals with assessment "
-        "post_meal_high; do not invent tries for well_managed meals; diversify sections.\n\n"
+        "Single-day context pack (JSON). Explain moves with the logged drivers only "
+        "(food, mood/sleep, bolus, activity, glucose before, basal, technical, glucose_corrections). "
+        "Name combined causes when several are present. Omit a finding if the cause is not in the pack. "
+        "Glucose tablets are treatments, not meals. "
+        "Only critique meals with assessment post_meal_high; do not invent tries for well_managed meals.\n\n"
         + json.dumps(context_pack, ensure_ascii=False, separators=(",", ":"))
     )
     return _call_findings(day_system_prompt(), user_content)

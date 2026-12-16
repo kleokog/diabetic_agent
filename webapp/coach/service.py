@@ -87,8 +87,9 @@ def validate_findings(
         if not isinstance(item, dict):
             continue
         title = _as_str(item.get("title"), 120)
-        insight = _as_str(item.get("insight"), 800)
-        if not title or not insight:
+        # Prefer structured "what_happened"; keep legacy "insight" as fallback.
+        what_happened = _as_str(item.get("what_happened"), 800) or _as_str(item.get("insight"), 800)
+        if not title or not what_happened:
             continue
         section = _as_str(item.get("section"), 32).lower()
         if section not in SECTIONS:
@@ -96,6 +97,9 @@ def validate_findings(
         confidence = _as_str(item.get("confidence"), 16).lower()
         if confidence not in CONFIDENCES:
             confidence = "medium"
+        severity = _as_str(item.get("severity"), 16).lower()
+        if severity not in ("mild", "moderate", "severe"):
+            severity = ""
         data_used_raw = item.get("data_used") or []
         if not isinstance(data_used_raw, list):
             data_used_raw = []
@@ -108,11 +112,17 @@ def validate_findings(
         evidence = item.get("evidence") if isinstance(item.get("evidence"), dict) else {}
         metrics = evidence.get("metrics") if isinstance(evidence.get("metrics"), list) else []
         days = evidence.get("days") if isinstance(evidence.get("days"), list) else []
+        why = _as_str(item.get("why"), 700) or None
+        absorption = _as_str(item.get("absorption"), 400) or None
         cleaned.append(
             {
                 "section": section,
                 "title": title,
-                "insight": insight,
+                "insight": what_happened,
+                "what_happened": what_happened,
+                "why": why,
+                "absorption": absorption,
+                "severity": severity or None,
                 "why_it_matters": _as_str(item.get("why_it_matters"), 600) or None,
                 "try_text": _as_str(item.get("try_text"), 900) or None,
                 "confidence": confidence,
@@ -121,13 +131,18 @@ def validate_findings(
                     "metrics": [str(m)[:80] for m in metrics[:12]],
                     "days": [str(d)[:10] for d in days[:14]],
                     "notes": _as_str(evidence.get("notes"), 400),
+                    "severity": severity or None,
+                    "why": why,
+                    "absorption": absorption,
                 },
                 "data_used": data_used,
             }
         )
 
+    severity_rank = {"severe": 0, "moderate": 1, "mild": 2}
     cleaned.sort(
         key=lambda f: (
+            severity_rank.get((f.get("severity") or "").lower(), 3),
             0 if f["section"] == "safety" else 1,
             -f["score"],
             -CONFIDENCE_RANK.get(f["confidence"], 0),
@@ -137,6 +152,9 @@ def validate_findings(
 
 
 def _row_to_finding(row: sqlite3.Row) -> dict[str, Any]:
+    evidence = json.loads(row["evidence"] or "{}")
+    if not isinstance(evidence, dict):
+        evidence = {}
     return {
         "id": row["id"],
         "created_at": row["created_at"],
@@ -145,9 +163,13 @@ def _row_to_finding(row: sqlite3.Row) -> dict[str, Any]:
         "section": row["section"],
         "title": row["title"],
         "insight": row["insight"],
+        "what_happened": row["insight"],
+        "why": evidence.get("why"),
+        "absorption": evidence.get("absorption"),
+        "severity": evidence.get("severity"),
         "why_it_matters": row["why_it_matters"],
         "try_text": row["try_text"],
-        "evidence": json.loads(row["evidence"] or "{}"),
+        "evidence": evidence,
         "confidence": row["confidence"],
         "score": row["score"],
         "data_used": json.loads(row["data_used"] or "[]"),
@@ -170,11 +192,19 @@ def list_day_findings(conn: sqlite3.Connection, day: date) -> list[dict[str, Any
     day_s = day.isoformat()
     rows = conn.execute(
         "SELECT * FROM insights WHERE status = 'new' AND origin = 'llm_day' "
-        "AND period_start = ? AND period_end = ? ORDER BY "
-        "CASE section WHEN 'safety' THEN 0 ELSE 1 END, score DESC, id ASC",
+        "AND period_start = ? AND period_end = ? ORDER BY score DESC, id ASC",
         (day_s, day_s),
     ).fetchall()
-    return [_row_to_finding(r) for r in rows]
+    findings = [_row_to_finding(r) for r in rows]
+    severity_rank = {"severe": 0, "moderate": 1, "mild": 2}
+    findings.sort(
+        key=lambda f: (
+            severity_rank.get((f.get("severity") or "").lower(), 3),
+            0 if f.get("section") == "safety" else 1,
+            -(f.get("score") or 0),
+        )
+    )
+    return findings
 
 
 def _normalize_days(days: int | None) -> int:
@@ -309,6 +339,7 @@ def get_day_coach(conn: sqlite3.Connection, day: date) -> dict[str, Any]:
         "generated_at": generated_at,
         "coverage": pack.get("coverage"),
         "meals": pack.get("meals"),
+        "glucose_corrections": pack.get("glucose_corrections") or [],
         "meal_windows": (pack.get("examples") or {}).get("meal_glucose_windows") or [],
         "day_list": day_list,
         "prev_date": _adjacent(days_with_data, day.isoformat(), -1),

@@ -2,15 +2,26 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from datetime import date, datetime, timedelta
 from typing import Any
 
 from .. import analytics, db
-from ..analytics import LOW, VERY_LOW
+from ..corrections import is_correction_food, list_between as list_corrections
+from ..analytics import LOW, VERY_HIGH, VERY_LOW
 
 DEFAULT_COACH_DAYS = 7
 ALLOWED_COACH_DAYS = (7, 14, 30)
+# Day coach window: ~08:00 on the selected day → 08:00 next day, so overnight
+# effects of that day's meals/exercise stay with that day's analysis.
+DAY_ANALYSIS_HOUR = 8
+
+
+def day_analysis_window(day: date) -> tuple[datetime, datetime]:
+    """Return [start, end) for day-coach analysis (08:00 → next 08:00)."""
+    start = datetime.combine(day, datetime.min.time()).replace(hour=DAY_ANALYSIS_HOUR)
+    return start, start + timedelta(days=1)
 
 
 def _slim_trends(trends: dict[str, Any]) -> dict[str, Any]:
@@ -137,9 +148,42 @@ def _slim_lifestyle(life: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _severity_low(nadir: float | None, duration_min: int | None) -> str:
+    if nadir is not None and nadir < VERY_LOW:
+        return "severe"
+    if duration_min is not None and duration_min >= 60:
+        return "moderate"
+    if nadir is not None and nadir < 60:
+        return "moderate"
+    return "mild"
+
+
+def _severity_high(peak: float | None, duration_min: int | None, target_high: int) -> str:
+    if peak is not None and peak >= VERY_HIGH:
+        return "severe"
+    if duration_min is not None and duration_min >= 120:
+        return "moderate"
+    if peak is not None and peak >= target_high + 50:
+        return "moderate"
+    return "mild"
+
+
+def _time_bucket(hour: int) -> str:
+    if 0 <= hour < 6:
+        return "overnight"
+    if 6 <= hour < 11:
+        return "morning"
+    if 11 <= hour < 17:
+        return "afternoon"
+    if 17 <= hour < 21:
+        return "evening"
+    return "late_evening"
+
+
 def _collect_low_episodes(rows: list[sqlite3.Row], threshold: int = LOW, min_minutes: int = 15) -> list[dict[str, Any]]:
     episodes: list[dict[str, Any]] = []
     spell_start: datetime | None = None
+    spell_end: datetime | None = None
     spell_nadir = None
     counted = False
     for row in rows:
@@ -150,28 +194,41 @@ def _collect_low_episodes(rows: list[sqlite3.Row], threshold: int = LOW, min_min
                 spell_start, spell_nadir, counted = ts, value, False
             else:
                 spell_nadir = min(spell_nadir, value) if spell_nadir is not None else value
+            spell_end = ts
             if not counted and (ts - spell_start) >= timedelta(minutes=min_minutes):
                 counted = True
         else:
-            if counted and spell_start is not None:
+            if counted and spell_start is not None and spell_end is not None:
+                duration = int((spell_end - spell_start).total_seconds() / 60) + 15
                 episodes.append(
                     {
+                        "kind": "low",
                         "start": spell_start.isoformat(timespec="minutes"),
+                        "end": spell_end.isoformat(timespec="minutes"),
                         "date": spell_start.date().isoformat(),
                         "nadir_mg_dl": round(spell_nadir) if spell_nadir is not None else None,
+                        "duration_min": duration,
                         "threshold": threshold,
                         "very_low": spell_nadir is not None and spell_nadir < VERY_LOW,
+                        "severity": _severity_low(spell_nadir, duration),
+                        "time_of_day": _time_bucket(spell_start.hour),
                     }
                 )
-            spell_start, spell_nadir, counted = None, None, False
-    if counted and spell_start is not None:
+            spell_start, spell_end, spell_nadir, counted = None, None, None, False
+    if counted and spell_start is not None and spell_end is not None:
+        duration = int((spell_end - spell_start).total_seconds() / 60) + 15
         episodes.append(
             {
+                "kind": "low",
                 "start": spell_start.isoformat(timespec="minutes"),
+                "end": spell_end.isoformat(timespec="minutes"),
                 "date": spell_start.date().isoformat(),
                 "nadir_mg_dl": round(spell_nadir) if spell_nadir is not None else None,
+                "duration_min": duration,
                 "threshold": threshold,
                 "very_low": spell_nadir is not None and spell_nadir < VERY_LOW,
+                "severity": _severity_low(spell_nadir, duration),
+                "time_of_day": _time_bucket(spell_start.hour),
             }
         )
     return episodes
@@ -203,38 +260,135 @@ def _overnight_samples(rows: list[sqlite3.Row], target_high: int) -> list[dict[s
     return samples[:6]
 
 
-def _high_peaks(rows: list[sqlite3.Row], threshold: int = 180) -> list[dict[str, Any]]:
-    peaks: list[dict[str, Any]] = []
-    in_high = False
+def _high_episodes(rows: list[sqlite3.Row], threshold: int = 180) -> list[dict[str, Any]]:
+    """Spells above threshold with peak, duration, and severity."""
+    episodes: list[dict[str, Any]] = []
+    spell_start: datetime | None = None
+    spell_end: datetime | None = None
     peak_ts = None
     peak_val = None
     for row in rows:
         ts = datetime.fromisoformat(row["ts"])
         value = float(row["mg_dl"])
         if value > threshold:
-            if not in_high or (peak_val is not None and value > peak_val):
+            if spell_start is None:
+                spell_start = ts
                 peak_ts, peak_val = ts, value
-            in_high = True
-        elif in_high:
-            if peak_ts is not None and peak_val is not None:
-                peaks.append(
-                    {
-                        "t": peak_ts.isoformat(timespec="minutes"),
-                        "date": peak_ts.date().isoformat(),
-                        "peak_mg_dl": round(peak_val),
-                    }
-                )
-            in_high, peak_ts, peak_val = False, None, None
-    if in_high and peak_ts is not None and peak_val is not None:
-        peaks.append(
+            elif peak_val is None or value > peak_val:
+                peak_ts, peak_val = ts, value
+            spell_end = ts
+        elif spell_start is not None and spell_end is not None and peak_ts is not None and peak_val is not None:
+            duration = int((spell_end - spell_start).total_seconds() / 60) + 15
+            episodes.append(
+                {
+                    "kind": "high",
+                    "start": spell_start.isoformat(timespec="minutes"),
+                    "end": spell_end.isoformat(timespec="minutes"),
+                    "t": peak_ts.isoformat(timespec="minutes"),
+                    "date": peak_ts.date().isoformat(),
+                    "peak_mg_dl": round(peak_val),
+                    "duration_min": duration,
+                    "threshold": threshold,
+                    "very_high": peak_val >= VERY_HIGH,
+                    "severity": _severity_high(peak_val, duration, threshold),
+                    "time_of_day": _time_bucket(spell_start.hour),
+                }
+            )
+            spell_start, spell_end, peak_ts, peak_val = None, None, None, None
+    if spell_start is not None and spell_end is not None and peak_ts is not None and peak_val is not None:
+        duration = int((spell_end - spell_start).total_seconds() / 60) + 15
+        episodes.append(
             {
+                "kind": "high",
+                "start": spell_start.isoformat(timespec="minutes"),
+                "end": spell_end.isoformat(timespec="minutes"),
                 "t": peak_ts.isoformat(timespec="minutes"),
                 "date": peak_ts.date().isoformat(),
                 "peak_mg_dl": round(peak_val),
+                "duration_min": duration,
+                "threshold": threshold,
+                "very_high": peak_val >= VERY_HIGH,
+                "severity": _severity_high(peak_val, duration, threshold),
+                "time_of_day": _time_bucket(spell_start.hour),
             }
         )
-    peaks.sort(key=lambda p: p["peak_mg_dl"], reverse=True)
-    return peaks[:8]
+    episodes.sort(key=lambda p: (0 if p["severity"] == "severe" else 1 if p["severity"] == "moderate" else 2, -(p["peak_mg_dl"] or 0)))
+    return episodes
+
+
+def _high_peaks(rows: list[sqlite3.Row], threshold: int = 180) -> list[dict[str, Any]]:
+    """Backward-compatible peak list (top spells by peak)."""
+    return [
+        {
+            "t": e["t"],
+            "date": e["date"],
+            "peak_mg_dl": e["peak_mg_dl"],
+            "duration_min": e.get("duration_min"),
+            "severity": e.get("severity"),
+            "time_of_day": e.get("time_of_day"),
+        }
+        for e in _high_episodes(rows, threshold)[:8]
+    ]
+
+
+def _aggregate_excursions(
+    low_eps: list[dict[str, Any]],
+    high_eps: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Roll out-of-range spells into multi-day pattern buckets for the period coach."""
+    def roll(eps: list[dict[str, Any]], kind: str) -> list[dict[str, Any]]:
+        buckets: dict[tuple[str, str], dict[str, Any]] = {}
+        for e in eps:
+            tod = e.get("time_of_day") or "unknown"
+            sev = e.get("severity") or "mild"
+            key = (tod, sev)
+            b = buckets.get(key)
+            if b is None:
+                b = {
+                    "kind": kind,
+                    "time_of_day": tod,
+                    "severity": sev,
+                    "count": 0,
+                    "dates": [],
+                    "example_starts": [],
+                    "worst_mg_dl": None,
+                    "longest_min": None,
+                }
+                buckets[key] = b
+            b["count"] += 1
+            day = e.get("date")
+            if day and day not in b["dates"]:
+                b["dates"].append(day)
+            start = e.get("start") or e.get("t")
+            if start and len(b["example_starts"]) < 3:
+                b["example_starts"].append(start)
+            level = e.get("nadir_mg_dl") if kind == "low" else e.get("peak_mg_dl")
+            if level is not None:
+                if b["worst_mg_dl"] is None:
+                    b["worst_mg_dl"] = level
+                elif kind == "low":
+                    b["worst_mg_dl"] = min(b["worst_mg_dl"], level)
+                else:
+                    b["worst_mg_dl"] = max(b["worst_mg_dl"], level)
+            dur = e.get("duration_min")
+            if dur is not None:
+                b["longest_min"] = dur if b["longest_min"] is None else max(b["longest_min"], dur)
+        ranked = sorted(buckets.values(), key=lambda x: (-x["count"], 0 if x["severity"] == "severe" else 1))
+        return ranked[:12]
+
+    lows = roll(low_eps, "low")
+    highs = roll(high_eps, "high")
+    return {
+        "low_episode_count": len(low_eps),
+        "high_episode_count": len(high_eps),
+        "low_by_time_and_severity": lows,
+        "high_by_time_and_severity": highs,
+        "note": (
+            "Aggregate out-of-range spells across the window. "
+            "Each bucket is a PATTERN candidate — explain WHY using dated examples, "
+            "state severity from level + duration, then one TRY NEXT (or say what data is missing)."
+        ),
+    }
 
 
 def _meal_linked_examples(
@@ -325,16 +479,31 @@ def _build_examples(
     end_dt = datetime.combine(end + timedelta(days=1), datetime.min.time())
     rows = analytics.stat_readings(analytics.glucose_between(conn, start_dt, end_dt))
     low_eps = _collect_low_episodes(rows)
+    high_eps = _high_episodes(rows, threshold=max(180, target_high))
+    checkins = _self_reported_checkins(conn, start_dt, end_dt)
     return {
-        "low_episodes": low_eps[:8],
+        "low_episodes": low_eps[:12],
+        "high_episodes": high_eps[:12],
         "very_low_episode_count": sum(1 for e in low_eps if e.get("very_low")),
         "high_peaks": _high_peaks(rows, threshold=max(180, target_high))[:8],
+        "excursion_aggregates": _aggregate_excursions(low_eps, high_eps),
         "overnight_windows": _overnight_samples(rows, target_high),
         "post_meal_spikes": _meal_linked_examples(conn, start, end, target_high),
         "exercise_glucose_examples": _workout_linked_examples(conn, start, end),
+        "self_reported_checkins": checkins,
+        "glucose_corrections": list_corrections(conn, start_dt, end_dt)[:40],
+        "stress_data_note": (
+            "self_reported_checkins capture emotional/work stress. "
+            "Whoop stress is HR-based — weak for emotional load; prefer check-ins."
+        ),
         "instruction": (
-            "Cite these concrete episodes/dates/times in insight and evidence.days. "
-            "Do not invent episodes that are not listed here."
+            "Explain each glucose move only with logged drivers: food, mood/sleep, bolus, "
+            "activity, glucose before the event, basal, and technical notes. "
+            "glucose_corrections are fast treatments (Dextro Energy etc.), not meals. "
+            "Several drivers often act together — name each one the pack supports. "
+            "If a driver is missing, do not invent it; lower confidence or skip the finding. "
+            "Use excursion_aggregates for multi-day patterns. "
+            "Do not invent episodes not listed here."
         ),
     }
 
@@ -611,22 +780,177 @@ def _align_schedule_with_insulin(
     return meals, aligned_n
 
 
+def _annotate_logged_meals_insulin(
+    conn: sqlite3.Connection,
+    day: date,
+    meals: list[dict[str, Any]],
+    settings: dict[str, Any],
+    *,
+    window_start: datetime | None = None,
+    window_end: datetime | None = None,
+) -> dict[str, Any]:
+    """Attach meal bolus + later corrections and compare to observed average I:C.
+
+    Meal bolus = nearest rapid cluster within the match window of the meal.
+    Corrections = later rapid clusters after that meal until the next meal (or +4h),
+    excluding boluses claimed as another meal's dose. Heavy total insulin vs carbs
+    (vs recent average) suggests underlogged food and/or reduced sensitivity.
+    """
+    if window_start is None or window_end is None:
+        window_start, window_end = day_analysis_window(day)
+    start, end = window_start, window_end
+    pad = timedelta(minutes=_MEAL_INSULIN_MATCH_MIN)
+    dose_rows = analytics.insulin_between(conn, start - pad, end + pad)
+    boluses = _cluster_rapid_boluses(
+        [{"t": r["ts"], "units": r["units"], "kind": r["kind"]} for r in dose_rows]
+    )
+    fat_threshold = float(
+        settings.get("fat_carb_threshold_g") if settings.get("fat_carb_threshold_g") is not None else 15
+    )
+    # Baseline observed ratio over ~14 days ending on this day.
+    baseline = analytics.insulin_carb_ratio(
+        conn,
+        day - timedelta(days=13),
+        day,
+        settings,
+    )
+    avg_gpu = baseline.get("grams_per_unit")
+
+    meal_times = [datetime.fromisoformat(m["t"]) for m in meals]
+    assigned_bolus_idx: dict[int, int] = {}
+    # Greedy closest meal↔bolus pairs (same idea as I:C analytics).
+    candidates: list[tuple[float, int, int]] = []
+    for mi, mt in enumerate(meal_times):
+        for bi, bolus in enumerate(boluses):
+            delta = abs((bolus["t"] - mt).total_seconds()) / 60
+            if delta > _MEAL_INSULIN_MATCH_MIN:
+                continue
+            score = -delta + float(bolus["units"]) * 0.05
+            candidates.append((score, mi, bi))
+    candidates.sort(reverse=True)
+    used_meals: set[int] = set()
+    used_boluses: set[int] = set()
+    for _score, mi, bi in candidates:
+        if mi in used_meals or bi in used_boluses:
+            continue
+        if boluses[bi]["units"] <= 0:
+            continue
+        used_meals.add(mi)
+        used_boluses.add(bi)
+        assigned_bolus_idx[mi] = bi
+
+    reviews: list[dict[str, Any]] = []
+    for mi, meal in enumerate(meals):
+        mt = meal_times[mi]
+        next_mt = meal_times[mi + 1] if mi + 1 < len(meal_times) else mt + timedelta(hours=4)
+        correction_cutoff = min(next_mt, mt + timedelta(hours=4))
+
+        carbs = float(meal["carbs"]) if meal.get("carbs") is not None else None
+        fat = float(meal["fat"]) if meal.get("fat") is not None else 0.0
+        fat_extra = max(0.0, fat - fat_threshold) if carbs is not None else 0.0
+        effective = (carbs + fat_extra) if carbs is not None else None
+
+        meal_u = 0.0
+        meal_bolus_t = None
+        meal_bi = assigned_bolus_idx.get(mi)
+        if meal_bi is not None:
+            b = boluses[meal_bi]
+            meal_u = float(b["units"])
+            meal_bolus_t = b["t"].isoformat(timespec="minutes")
+
+        corr_u = 0.0
+        corr_times: list[str] = []
+        for bi, bolus in enumerate(boluses):
+            if meal_bi is not None and bi == meal_bi:
+                continue
+            if bi in used_boluses:
+                continue
+            # Later rapid insulin after the meal, before the next meal (or +4h).
+            if bolus["t"] <= mt + timedelta(minutes=30):
+                continue
+            if bolus["t"] >= correction_cutoff:
+                continue
+            corr_u += float(bolus["units"])
+            corr_times.append(bolus["t"].isoformat(timespec="minutes"))
+
+        total_u = meal_u + corr_u
+        gpu_meal = round(effective / meal_u, 1) if effective is not None and meal_u > 0 else None
+        gpu_total = round(effective / total_u, 1) if effective is not None and total_u > 0 else None
+
+        note = None
+        if effective is not None and total_u > 0 and avg_gpu:
+            # Much less g/u than average ⇒ more insulin than usual for those carbs.
+            if gpu_total is not None and gpu_total <= avg_gpu * 0.6 and corr_u > 0:
+                note = (
+                    "Total insulin (meal + later corrections) is heavy vs recent average I:C — "
+                    "possible underlogged food/drink and/or reduced insulin sensitivity "
+                    "(stress, prior highs, low activity, illness, timing)."
+                )
+            elif gpu_total is not None and gpu_total <= avg_gpu * 0.6:
+                note = (
+                    "Meal insulin looks heavy vs recent average I:C for the logged carbs — "
+                    "possible underlogged food or lower sensitivity that day."
+                )
+            elif corr_u > 0 and gpu_meal is not None and avg_gpu and gpu_meal >= avg_gpu * 0.85:
+                note = (
+                    "Meal bolus was near your usual I:C, but later corrections added more insulin — "
+                    "delayed rise, undercounted carbs, or a correction for a prior high."
+                )
+
+        review = {
+            "label": meal.get("label"),
+            "meal_t": meal["t"],
+            "carbs_g": round(carbs, 1) if carbs is not None else None,
+            "fat_g": round(fat, 1) if meal.get("fat") is not None else None,
+            "effective_carbs_g": round(effective, 1) if effective is not None else None,
+            "fat_carb_threshold_g": fat_threshold,
+            "meal_insulin_u": round(meal_u, 1) if meal_u else None,
+            "meal_bolus_t": meal_bolus_t,
+            "correction_insulin_u": round(corr_u, 1) if corr_u else None,
+            "correction_times": corr_times,
+            "total_insulin_u": round(total_u, 1) if total_u else None,
+            "g_per_u_meal_bolus": gpu_meal,
+            "g_per_u_including_corrections": gpu_total,
+            "recent_avg_g_per_u": avg_gpu,
+            "interpretation": note,
+        }
+        meal["insulin_units"] = review["meal_insulin_u"]
+        meal["insulin_carb"] = review
+        reviews.append(review)
+
+    return {
+        "recent_avg_g_per_u": avg_gpu,
+        "recent_avg_reliable": bool(baseline.get("reliable")),
+        "fat_carb_threshold_g": fat_threshold,
+        "meals": reviews,
+    }
+
+
 def _resolve_day_meals(
     conn: sqlite3.Connection,
     day: date,
     settings: dict[str, Any],
+    *,
+    window_start: datetime | None = None,
+    window_end: datetime | None = None,
 ) -> dict[str, Any]:
-    start = datetime.combine(day, datetime.min.time())
-    end = start + timedelta(days=1)
+    if window_start is None or window_end is None:
+        window_start, window_end = day_analysis_window(day)
+    start, end = window_start, window_end
     logged = conn.execute(
-        "SELECT start, label, carbs, protein, fat, kcal FROM eating_occasions "
+        "SELECT id, start, label, carbs, protein, fat, kcal FROM eating_occasions "
         "WHERE start >= ? AND start < ? ORDER BY start",
         (start.isoformat(timespec="seconds"), end.isoformat(timespec="seconds")),
     ).fetchall()
     schedule = _schedule_for_day(settings, day)
+    window_note = (
+        f"Analysis window {start.strftime('%H:%M')} → next day {end.strftime('%H:%M')} "
+        "(overnight after this day's meals included)."
+    )
     if logged:
         meals = [
             {
+                "id": r["id"],
                 "t": r["start"][:16],
                 "label": r["label"] or "Meal",
                 "carbs": r["carbs"],
@@ -637,11 +961,38 @@ def _resolve_day_meals(
             }
             for r in logged
         ]
+        # Attach food names so the coach can reason about absorption speed (beer vs fries vs pasta).
+        for meal in meals:
+            if not meal.get("id"):
+                continue
+            items = conn.execute(
+                "SELECT name, amount FROM food_items WHERE occasion_id = ? ORDER BY ts LIMIT 12",
+                (meal["id"],),
+            ).fetchall()
+            meal["foods"] = [
+                {"name": it["name"], "amount": it["amount"]} for it in items if it["name"]
+            ]
+            meal.pop("id", None)
+        # Glucose tablets are treatments, not meals.
+        meals = [
+            meal
+            for meal in meals
+            if not meal.get("foods") or not all(is_correction_food(f.get("name")) for f in meal["foods"])
+        ]
+        ic_review = _annotate_logged_meals_insulin(
+            conn, day, meals, settings, window_start=start, window_end=end
+        )
         return {
             "source": "logged",
             "schedule_kind": schedule.get("kind"),
             "meals": meals,
-            "note": "Using Cronometer/logged eating occasions for this day.",
+            "insulin_carb_review": ic_review,
+            "window_start": start.isoformat(timespec="minutes"),
+            "window_end": end.isoformat(timespec="minutes"),
+            "note": (
+                f"{window_note} Using Cronometer/logged eating occasions. "
+                "See insulin_carb_review for meal bolus vs later corrections vs recent average I:C."
+            ),
         }
 
     schedule_meals = list(schedule.get("meals") or [])
@@ -654,10 +1005,12 @@ def _resolve_day_meals(
             "schedule_kind": schedule.get("kind"),
             "meals": meals,
             "aligned_with_insulin": aligned_n,
+            "window_start": start.isoformat(timespec="minutes"),
+            "window_end": end.isoformat(timespec="minutes"),
             "note": (
-                f"No food log — estimated meal times from your {schedule.get('kind')} "
+                f"{window_note} No food log — estimated meal times from your {schedule.get('kind')} "
                 f"schedule, shifted using {aligned_n} of {len(meals)} rapid insulin "
-                f"bolus(es) that day (timing varies day to day)."
+                f"bolus(es) in this window (timing varies day to day)."
             ),
         }
 
@@ -666,12 +1019,174 @@ def _resolve_day_meals(
         "schedule_kind": schedule.get("kind"),
         "meals": meals,
         "aligned_with_insulin": 0,
+        "window_start": start.isoformat(timespec="minutes"),
+        "window_end": end.isoformat(timespec="minutes"),
         "note": (
-            f"No food log for this day — using typical {schedule.get('kind')} "
+            f"{window_note} No food log — using typical {schedule.get('kind')} "
             f"main-meal schedule from Settings ({len(meals)} meals). "
             "No nearby rapid boluses to refine timing."
         ),
     }
+
+
+# Clinical rules of thumb (CUH / systematic reviews): protein ≥40 g and fat ≥30 g
+# with carbs often delay and prolong the glucose rise (often 3–5+ hours).
+_HIGH_PROTEIN_G = 40.0
+_HIGH_FAT_G = 30.0
+_LATE_MEAL_HOURS_BEFORE_SLEEP = 4.5
+
+
+def _next_sleep_onset(conn: sqlite3.Connection, after: datetime) -> datetime | None:
+    row = conn.execute(
+        "SELECT onset FROM sleep WHERE is_nap = 0 AND onset > ? ORDER BY onset LIMIT 1",
+        (after.isoformat(timespec="seconds"),),
+    ).fetchone()
+    return datetime.fromisoformat(row["onset"]) if row else None
+
+
+def _meal_pattern_flags(
+    conn: sqlite3.Connection,
+    meals: list[dict[str, Any]],
+    meal_windows: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Late dinner / high protein-fat / overnight climb — pattern signals for the coach."""
+    by_t = {w["meal_t"]: w for w in meal_windows}
+    out: list[dict[str, Any]] = []
+    for meal in meals:
+        mt = datetime.fromisoformat(meal["t"])
+        protein = float(meal["protein"]) if meal.get("protein") is not None else None
+        fat = float(meal["fat"]) if meal.get("fat") is not None else None
+        carbs = float(meal["carbs"]) if meal.get("carbs") is not None else None
+        high_protein = protein is not None and protein >= _HIGH_PROTEIN_G
+        high_fat = fat is not None and fat >= _HIGH_FAT_G
+        sleep_onset = _next_sleep_onset(conn, mt)
+        hours_to_sleep = None
+        if sleep_onset is not None:
+            hours_to_sleep = round((sleep_onset - mt).total_seconds() / 3600, 1)
+        late_vs_sleep = hours_to_sleep is not None and 0 <= hours_to_sleep <= _LATE_MEAL_HOURS_BEFORE_SLEEP
+        evening = mt.hour >= 20 or (meal.get("label") or "").lower().find("dinner") >= 0 and mt.hour >= 19
+
+        win = by_t.get(meal["t"]) or {}
+        # Meal windows only cover ~3h; for late/high-protein dinners look further
+        # (through sleep / next morning) for a delayed overnight climb.
+        look_end = (sleep_onset + timedelta(hours=8)) if sleep_onset else (mt + timedelta(hours=10))
+        long_rows = analytics.stat_readings(analytics.glucose_between(conn, mt, look_end))
+        long_vals = [float(r["mg_dl"]) for r in long_rows]
+        peak = win.get("peak_mg_dl")
+        peak_t = win.get("peak_t")
+        at_2h = win.get("at_2h_mg_dl")
+        if long_vals:
+            peak_row = max(long_rows, key=lambda r: float(r["mg_dl"]))
+            peak = round(float(peak_row["mg_dl"]))
+            peak_t = peak_row["ts"][:16]
+            if at_2h is None:
+                for r in long_rows:
+                    ts = datetime.fromisoformat(r["ts"])
+                    if abs((ts - mt).total_seconds() - 7200) <= 20 * 60:
+                        at_2h = round(float(r["mg_dl"]))
+                        break
+        delayed_overnight = False
+        if peak is not None and peak_t and at_2h is not None:
+            peak_dt = datetime.fromisoformat(peak_t)
+            # Peak much later than 2h and still climbing a lot → delayed rise pattern.
+            if (peak_dt - mt).total_seconds() >= 3 * 3600 and peak - at_2h >= 40:
+                delayed_overnight = True
+        if sleep_onset and peak_t:
+            peak_dt = datetime.fromisoformat(peak_t)
+            pre = win.get("pre_mg_dl")
+            if pre is None and long_rows:
+                pre = round(float(long_rows[0]["mg_dl"]))
+            if peak_dt >= sleep_onset and peak is not None and pre is not None:
+                if peak - int(pre) >= 80:
+                    delayed_overnight = True
+
+        flags = []
+        if late_vs_sleep:
+            flags.append("close_to_bedtime")
+        if evening and (carbs or 0) >= 40:
+            flags.append("large_evening_carbs")
+        if high_protein:
+            flags.append("high_protein")
+        if high_fat:
+            flags.append("high_fat")
+        if delayed_overnight:
+            flags.append("delayed_or_overnight_rise")
+        if late_vs_sleep and delayed_overnight:
+            flags.append("missed_correction_window_asleep")
+
+        if not flags and not (high_protein or high_fat or late_vs_sleep):
+            continue
+
+        note_parts = []
+        if high_protein and not high_fat:
+            if fat is not None:
+                note_parts.append(
+                    f"Protein {protein:.0f} g is high (≥{_HIGH_PROTEIN_G:.0f} g) — can delay/prolong "
+                    f"glucose rise even when fat is modest ({fat:.0f} g)."
+                )
+            else:
+                note_parts.append(
+                    f"Protein {protein:.0f} g is high (≥{_HIGH_PROTEIN_G:.0f} g) — can delay/prolong glucose rise."
+                )
+        elif high_fat and high_protein:
+            note_parts.append(
+                f"High fat ({fat:.0f} g) and high protein ({protein:.0f} g) together often delay the rise 3–5+ hours."
+            )
+        elif high_fat:
+            note_parts.append(f"Fat {fat:.0f} g is high (≥{_HIGH_FAT_G:.0f} g) — can slow absorption and delay the rise.")
+        if late_vs_sleep and hours_to_sleep is not None:
+            note_parts.append(
+                f"Only ~{hours_to_sleep:g} h from meal to sleep onset — little awake time to correct a late rise."
+            )
+        if delayed_overnight and peak is not None and peak_t:
+            note_parts.append(f"Glucose kept rising after 2 h; peak {peak} mg/dL at {peak_t[11:16]}.")
+
+        out.append(
+            {
+                "meal_t": meal["t"],
+                "label": meal.get("label"),
+                "carbs_g": round(carbs, 1) if carbs is not None else None,
+                "protein_g": round(protein, 1) if protein is not None else None,
+                "fat_g": round(fat, 1) if fat is not None else None,
+                "high_protein": high_protein,
+                "high_fat": high_fat,
+                "hours_to_sleep": hours_to_sleep,
+                "sleep_onset": sleep_onset.isoformat(timespec="minutes") if sleep_onset else None,
+                "flags": flags,
+                "note": " ".join(note_parts) or None,
+            }
+        )
+    return out
+
+
+def _self_reported_checkins(
+    conn: sqlite3.Connection,
+    start: datetime,
+    end: datetime,
+) -> list[dict[str, Any]]:
+    """User emotional/work stress check-ins (not Whoop HR-derived stress)."""
+    rows = conn.execute(
+        "SELECT ts, mood, stress, energy, tags, note FROM wellbeing "
+        "WHERE source = 'checkin' AND ts >= ? AND ts < ? ORDER BY ts",
+        (start.isoformat(timespec="seconds"), end.isoformat(timespec="seconds")),
+    ).fetchall()
+    out = []
+    for r in rows:
+        try:
+            tags = json.loads(r["tags"] or "[]")
+        except (TypeError, json.JSONDecodeError):
+            tags = []
+        out.append(
+            {
+                "t": r["ts"][:16],
+                "emotional_stress": r["stress"],
+                "mood": r["mood"],
+                "energy": r["energy"],
+                "tags": tags,
+                "note": r["note"],
+            }
+        )
+    return out
 
 
 def _assess_meal_window(pre: int, peak: int, rise: int, target_high: int) -> str:
@@ -722,6 +1237,7 @@ def _meal_glucose_windows(
         lookback_vals = [float(r["mg_dl"]) for r in lookback]
         prior_min = round(min(lookback_vals)) if lookback_vals else None
         prior_max = round(max(lookback_vals)) if lookback_vals else None
+        ic = meal.get("insulin_carb") or {}
         windows.append(
             {
                 "meal_t": meal["t"],
@@ -730,6 +1246,12 @@ def _meal_glucose_windows(
                 "scheduled_t": meal.get("scheduled_t"),
                 "insulin_units": meal.get("insulin_units"),
                 "carbs": meal.get("carbs"),
+                "meal_insulin_u": ic.get("meal_insulin_u"),
+                "correction_insulin_u": ic.get("correction_insulin_u"),
+                "total_insulin_u": ic.get("total_insulin_u"),
+                "g_per_u_including_corrections": ic.get("g_per_u_including_corrections"),
+                "recent_avg_g_per_u": ic.get("recent_avg_g_per_u"),
+                "insulin_carb_note": ic.get("interpretation"),
                 "pre_mg_dl": pre,
                 "peak_mg_dl": round(peak),
                 "peak_t": peak_row["ts"][:16],
@@ -895,25 +1417,27 @@ def build_day_context_pack(
     *,
     settings: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Context for coaching a single calendar day (full-day, not meal-only)."""
+    """Context for coaching one day: 08:00 that day → 08:00 next day."""
     settings = settings or db.get_settings(conn)
-    day_summary = analytics.day_summary(
-        conn,
-        day,
-        settings["target_low"],
-        settings["target_high"],
-        cv_unstable_pct=float(settings["cv_unstable_pct"]),
-    )
-    start = datetime.combine(day, datetime.min.time())
-    end = start + timedelta(days=1)
+    start, end = day_analysis_window(day)
     rows = analytics.stat_readings(analytics.glucose_between(conn, start, end))
-    meals_info = _resolve_day_meals(conn, day, settings)
+    values = [float(r["mg_dl"]) for r in rows]
+    day_cv = analytics.variability(
+        values,
+        unstable_pct=float(settings["cv_unstable_pct"]),
+        min_readings=analytics.MIN_DAY_READINGS_FOR_CV,
+    )
+    meals_info = _resolve_day_meals(conn, day, settings, window_start=start, window_end=end)
     meal_windows = _meal_glucose_windows(conn, meals_info["meals"], settings["target_high"])
+    meal_patterns = _meal_pattern_flags(conn, meals_info["meals"], meal_windows)
+    checkins = _self_reported_checkins(conn, start, end)
+    corrections = list_corrections(conn, start, end)
 
+    # Sleep overlapping this window (typically the night after the day's meals).
     sleep = conn.execute(
         "SELECT onset, wake, asleep_min, performance_pct FROM sleep "
-        "WHERE is_nap = 0 AND onset >= ? AND onset < ?",
-        ((start - timedelta(hours=12)).isoformat(timespec="seconds"), end.isoformat(timespec="seconds")),
+        "WHERE is_nap = 0 AND onset >= ? AND onset < ? ORDER BY onset",
+        (start.isoformat(timespec="seconds"), end.isoformat(timespec="seconds")),
     ).fetchall()
     sleep_rows = []
     for r in sleep:
@@ -926,8 +1450,25 @@ def build_day_context_pack(
             }
         )
 
-    workouts = day_summary.get("workouts") or []
-    insulin = day_summary.get("insulin") or []
+    dose_rows = analytics.insulin_between(conn, start, end)
+    insulin = [{"t": d["ts"], "units": d["units"], "kind": d["kind"]} for d in dose_rows]
+    insulin_totals = {
+        kind: round(sum(float(d["units"] or 0) for d in dose_rows if d["kind"] == kind), 1)
+        for kind in ("rapid", "long")
+    }
+    workout_rows = conn.execute(
+        "SELECT start, end, activity, duration_min FROM workouts WHERE start >= ? AND start < ? ORDER BY start",
+        (start.isoformat(timespec="seconds"), end.isoformat(timespec="seconds")),
+    ).fetchall()
+    workouts = [
+        {
+            "t": w["start"][:16],
+            "end": (w["end"] or "")[:16] or None,
+            "activity": w["activity"],
+            "duration_min": w["duration_min"],
+        }
+        for w in workout_rows
+    ]
     insulin_ctx = _insulin_with_glucose(insulin, rows)
     soft_lows = _soft_low_spells(rows)
     arcs = _event_arcs(rows, insulin_ctx, settings["target_high"])
@@ -936,6 +1477,9 @@ def build_day_context_pack(
         "day": day.isoformat(),
         "weekday": day.strftime("%A"),
         "is_weekend": day.weekday() >= 5,
+        "window_start": start.isoformat(timespec="minutes"),
+        "window_end": end.isoformat(timespec="minutes"),
+        "window_label": f"{start.strftime('%a %H:%M')} → {end.strftime('%a %H:%M')}",
         "glucose_readings_n": len(rows),
         "sparse": len(rows) < 16,
         "meals_source": meals_info["source"],
@@ -947,21 +1491,58 @@ def build_day_context_pack(
         "has_event_arcs": bool(arcs),
         "well_managed_meals": sum(1 for w in meal_windows if w.get("assessment") == "well_managed"),
         "problem_meals": sum(1 for w in meal_windows if w.get("assessment") == "post_meal_high"),
+        "has_meal_patterns": bool(meal_patterns),
+        "has_self_reported_checkins": bool(checkins),
+        "has_glucose_corrections": bool(corrections),
+        "glucose_corrections_n": len(corrections),
+        "drivers_present": {
+            "food": meals_info["source"] == "logged",
+            "mood": bool(checkins),
+            "sleep": bool(sleep_rows),
+            "bolus": insulin_totals.get("rapid", 0) > 0,
+            "activity": bool(workouts),
+            "glucose_before": bool(rows),
+            "basal": insulin_totals.get("long", 0) > 0,
+            "technical": False,
+            "correction_carbs": bool(corrections),
+        },
     }
 
+    day_lows = _collect_low_episodes(rows)
+    day_highs = _high_episodes(rows, threshold=max(180, settings["target_high"]))
     examples = {
-        "low_episodes": _collect_low_episodes(rows)[:8],
+        "low_episodes": day_lows[:8],
+        "high_episodes": day_highs[:8],
         "soft_lows": soft_lows,
         "high_peaks": _high_peaks(rows, threshold=max(180, settings["target_high"]))[:8],
         "overnight_windows": _overnight_samples(rows, settings["target_high"]),
         "meal_glucose_windows": meal_windows,
+        "meal_patterns": meal_patterns,
         "insulin_with_glucose": insulin_ctx,
         "event_arcs": arcs,
+        "insulin_carb_review": meals_info.get("insulin_carb_review"),
+        "self_reported_checkins": checkins,
+        "glucose_corrections": corrections,
+        "stress_data_note": (
+            "self_reported_checkins = user's emotional/work stress (preferred). "
+            "Whoop journal 'stress' is HR-linked and often a weak proxy for emotional load — "
+            "do not treat Whoop stress alone as proof of work stress. Sleep is part of mood context."
+        ),
         "instruction": (
-            "Whole-day review. Prefer event_arcs and safety (lows, bolus_while_low, rebound highs) "
-            "over per-meal report cards. Only critique meals with assessment=post_meal_high. "
-            "If assessment=started_high, the high predates the meal — explain the prior arc. "
-            "If assessment=well_managed, do not invent improvement tries for that meal. "
+            f"This day pack covers {coverage['window_label']} (not midnight–midnight). "
+            "Explain every out-of-range move using only drivers that are present in drivers_present "
+            "and the logged rows: food, mood (check-ins + sleep), bolus, activity, glucose before "
+            "the event, basal, technical (absent unless a note exists — never invent a faulty pen), "
+            "and glucose_corrections (Dextro / glucose tablets — fast treatment, not a meal). "
+            "Several drivers often combine; name each one the data supports. "
+            "Glucose before is not linear: starting high means more insulin to return to range; "
+            "starting low can make the next rise a treatment rebound. "
+            "If a driver is missing, do not assume it. Low confidence if you bridge a gap; "
+            "omit the finding if you cannot tie it to at least one logged driver. "
+            "Name level AND duration_min, then severity. "
+            "Use logged food names; absorption speed matters (tablets/beer fast vs high-fat delayed). "
+            "If assessment=well_managed, do not invent a fix. "
+            "Section = primary cause; severity = danger. "
             "Cite exact times and mg/dL from these examples only."
         ),
     }
@@ -983,25 +1564,21 @@ def build_day_context_pack(
         "coach_brief": (settings.get("coach_brief") or "").strip(),
         "coverage": coverage,
         "day_summary": {
-            "average": day_summary.get("average"),
-            "min": day_summary.get("min"),
-            "max": day_summary.get("max"),
-            "bands": day_summary.get("bands"),
-            "variability": day_summary.get("variability"),
-            "low_episode_count": day_summary.get("lows"),
-            "hours_above_target": day_summary.get("hours_above_target"),
-            "insulin_totals": day_summary.get("insulin_totals"),
+            "average": round(sum(values) / len(values)) if values else None,
+            "min": round(min(values)) if values else None,
+            "max": round(max(values)) if values else None,
+            "bands": analytics.band_shares(values, settings["target_low"], settings["target_high"]),
+            "variability": day_cv,
+            "low_episode_count": len(day_lows),
+            "hours_above_target": analytics.hours_above(rows, settings["target_high"]),
+            "insulin_totals": insulin_totals,
             "insulin": insulin_ctx,
-            "workouts": [
-                {
-                    "t": w["t"][:16],
-                    "activity": w.get("activity"),
-                    "duration_min": w.get("duration_min"),
-                }
-                for w in workouts[:8]
-            ],
+            "workouts": workouts[:8],
+            "window_start": start.isoformat(timespec="minutes"),
+            "window_end": end.isoformat(timespec="minutes"),
         },
         "meals": meals_info,
+        "glucose_corrections": corrections,
         "sleep": sleep_rows,
         "examples": examples,
     }

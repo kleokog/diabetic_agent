@@ -156,8 +156,14 @@ function renderDay(data) {
   if (input) input.value = data.day;
   const subtitle = $("coach-day-subtitle");
   if (subtitle) {
+    const cov = data.coverage || {};
+    const windowLabel =
+      cov.window_label ||
+      (cov.window_start && cov.window_end
+        ? `${formatTime(cov.window_start)} → ${formatTime(cov.window_end)}`
+        : "08:00 → next 08:00");
     const when = data.generated_at ? ` · Analysed ${formatShortDate(data.generated_at.slice(0, 10))}` : "";
-    subtitle.textContent = `${formatDayTitle(data.day)}${when}`;
+    subtitle.textContent = `${formatDayTitle(data.day)} · ${windowLabel}${when}`;
   }
 
   $("coach-day-prev").disabled = !data.prev_date;
@@ -177,6 +183,26 @@ function renderDay(data) {
           : `Typical ${meals.schedule_kind || "day"} schedule`;
   }
   if (note) note.textContent = meals.note || "";
+
+  const correctionCard = $("coach-correction-card");
+  const correctionList = $("coach-correction-list");
+  const corrections = data.glucose_corrections || [];
+  if (correctionCard && correctionList) {
+    correctionCard.hidden = !corrections.length;
+    correctionList.replaceChildren(
+      ...corrections.map((item) => {
+        const li = document.createElement("li");
+        const glucose =
+          item.glucose_at_mg_dl != null ? `glucose ${item.glucose_at_mg_dl}` : "no nearby glucose";
+        const amount = item.amount ? `${item.amount} · ` : "";
+        const carbs = item.carbs_g != null ? `${item.carbs_g} g · ` : "";
+        li.innerHTML = `<div><strong></strong><span class="muted"></span></div>`;
+        li.querySelector("strong").textContent = `${item.name} · ${formatTime(item.t)}`;
+        li.querySelector(".muted").textContent = ` · ${amount}${carbs}${glucose}`;
+        return li;
+      }),
+    );
+  }
 
   const mealList = $("coach-meal-list");
   if (mealList) {
@@ -296,25 +322,40 @@ function renderCard(finding) {
 
   const head = document.createElement("header");
   head.className = "finding-head";
+  const chips = document.createElement("div");
+  chips.className = "finding-chip-row";
   const chip = document.createElement("span");
   chip.className = "finding-chip";
   chip.dataset.section = finding.section || "";
   chip.textContent = SECTION_LABELS[finding.section] || finding.section || "Finding";
+  chips.append(chip);
+  const severity = finding.severity || finding.evidence?.severity;
+  if (severity) {
+    const sev = document.createElement("span");
+    sev.className = "finding-severity";
+    sev.dataset.severity = severity;
+    sev.textContent = severity;
+    chips.append(sev);
+  }
   const conf = document.createElement("span");
   conf.className = "finding-confidence";
   conf.dataset.confidence = finding.confidence || "";
   conf.textContent = finding.confidence ? `${finding.confidence} confidence` : "";
-  head.append(chip, conf);
+  head.append(chips, conf);
 
   const title = document.createElement("h2");
   title.className = "finding-title";
   title.textContent = finding.title;
+  article.append(head, title);
 
-  const insight = document.createElement("p");
-  insight.className = "finding-insight";
-  insight.textContent = finding.insight;
+  const what = finding.what_happened || finding.insight;
+  if (what) article.append(labeledBlock("What happened", what, "finding-block"));
 
-  article.append(head, title, insight);
+  const why = finding.why || finding.evidence?.why;
+  if (why) article.append(labeledBlock("Why", why, "finding-block"));
+
+  const absorption = finding.absorption || finding.evidence?.absorption;
+  if (absorption) article.append(labeledBlock("Absorption", absorption, "finding-block finding-absorption"));
 
   const evidenceDays = finding.evidence?.days || [];
   if (evidenceDays.length) {
@@ -325,14 +366,7 @@ function renderCard(finding) {
   }
 
   if (finding.why_it_matters) {
-    const why = document.createElement("p");
-    why.className = "finding-why";
-    const label = document.createElement("strong");
-    label.textContent = "Why it matters";
-    const whyBody = document.createElement("span");
-    whyBody.textContent = ` ${finding.why_it_matters}`;
-    why.append(label, whyBody);
-    article.append(why);
+    article.append(labeledBlock("Why it matters", finding.why_it_matters, "finding-block"));
   }
 
   if (finding.try_text) {
@@ -348,6 +382,18 @@ function renderCard(finding) {
   }
 
   return article;
+}
+
+function labeledBlock(labelText, bodyText, className) {
+  const wrap = document.createElement("div");
+  wrap.className = className;
+  const label = document.createElement("span");
+  label.className = "finding-block-label";
+  label.textContent = labelText;
+  const body = document.createElement("p");
+  body.textContent = bodyText;
+  wrap.append(label, body);
+  return wrap;
 }
 
 function renderPreview(data) {

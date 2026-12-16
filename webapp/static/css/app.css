@@ -1016,7 +1016,20 @@ input[type="date"] {
 .finding-confidence[data-confidence="high"] { color: var(--in-range); }
 .finding-confidence[data-confidence="low"] { color: var(--high); }
 .finding-title { margin: 0; font-size: 18px; line-height: 1.25; }
+.finding-chip-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.finding-severity {
+  font-size: 11px; font-weight: 700; letter-spacing: 0.03em; text-transform: uppercase;
+  padding: 3px 8px; border-radius: 999px;
+}
+.finding-severity[data-severity="mild"] { color: var(--in-range); background: var(--in-range-soft); }
+.finding-severity[data-severity="moderate"] { color: #c47a2c; background: color-mix(in srgb, #c47a2c 14%, transparent); }
+.finding-severity[data-severity="severe"] { color: var(--low); background: color-mix(in srgb, var(--low) 12%, transparent); }
 .finding-insight { margin: 0; color: var(--ink-2); font-size: 14px; line-height: 1.45; }
+.finding-block { display: flex; flex-direction: column; gap: 4px; }
+.finding-block-label {
+  font-size: 11px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: var(--ink-3);
+}
+.finding-block p { margin: 0; color: var(--ink-2); font-size: 14px; line-height: 1.45; }
 .finding-why { margin: 0; color: var(--ink-2); font-size: 13px; line-height: 1.4; }
 .finding-try {
   margin-top: 2px; padding: 12px 14px; border-radius: var(--radius-sm);
