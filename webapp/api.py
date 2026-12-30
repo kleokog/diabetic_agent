@@ -3,18 +3,64 @@ from __future__ import annotations
 import json
 from datetime import date, datetime, timedelta
 
-from flask import Blueprint, g, jsonify, request
+from flask import Blueprint, g, jsonify, make_response, request
 
-from . import analytics, db
+from . import analytics, db, profiles
 from .coach import get_coach, get_day_coach, refresh_coach, refresh_day_coach
 from .coach.service import CoachError
 
 api = Blueprint("api", __name__)
 
 
+def _profile_info() -> dict:
+    return profiles.profile_payload(getattr(g, "profile_id", profiles.default_id()))
+
+
+@api.get("/profiles")
+def list_profiles():
+    current = getattr(g, "profile_id", profiles.default_id())
+    return jsonify(
+        {
+            "current": current,
+            "profiles": [profiles.profile_payload(profile_id) for profile_id in profiles.available_ids()],
+        }
+    )
+
+
+@api.post("/profile")
+def set_profile():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"error": "Expected a JSON object"}), 400
+    profile_id = str(data.get("id") or "").strip()
+    if profile_id not in profiles.available_ids():
+        return jsonify({"error": "Unknown profile"}), 400
+    payload = profiles.profile_payload(profile_id)
+    response = make_response(jsonify(payload))
+    response.set_cookie(
+        profiles.COOKIE,
+        profile_id,
+        max_age=90 * 24 * 60 * 60,
+        samesite="Lax",
+        httponly=True,
+        path="/",
+    )
+    return response
+
+
 @api.get("/settings")
 def get_settings():
-    return jsonify(db.get_settings(g.db))
+    settings = db.get_settings(g.db)
+    info = _profile_info()
+    settings["profile_id"] = info["id"]
+    settings["profile_label"] = info["label"]
+    settings["glucose_device"] = info["glucose_device"]
+    settings["insulin_device"] = info["insulin_device"]
+    if profiles.share_mode():
+        settings["librelinkup_email"] = ""
+        settings["librelinkup_password"] = ""
+        settings["librelinkup_patient_id"] = ""
+    return jsonify(settings)
 
 
 @api.put("/settings")
@@ -58,6 +104,13 @@ def today():
         target_high=settings["target_high"],
         cv_unstable_pct=settings["cv_unstable_pct"],
     )
+    summary["dataset_label"] = settings.get("dataset_label") or ""
+    summary["glucose_source_label"] = settings.get("glucose_source_label") or ""
+    info = _profile_info()
+    summary["profile_id"] = info["id"]
+    summary["profile_label"] = info["label"]
+    summary["glucose_device"] = info["glucose_device"]
+    summary["insulin_device"] = info["insulin_device"]
     return jsonify(summary)
 
 
@@ -186,99 +239,163 @@ def coach_day_refresh():
         return jsonify({"error": str(exc)}), exc.status
 
 
-@api.get("/checkins")
-def list_checkins():
-    """Recent self-reported emotional check-ins (not Whoop HR stress)."""
+FEELINGS = {"happy", "sad", "fear", "anger", "disgust", "surprise"}
+
+
+def _journal_stress(payload: dict) -> int:
+    try:
+        stress = int(payload.get("stress"))
+    except (TypeError, ValueError) as exc:
+        raise ValueError("stress must be a whole number from 1 to 10") from exc
+    if not 1 <= stress <= 10:
+        raise ValueError("stress must be a whole number from 1 to 10")
+    return stress
+
+
+def _journal_feeling(payload: dict) -> str:
+    feeling = str(payload.get("feeling") or "").strip().lower()
+    if feeling not in FEELINGS:
+        raise ValueError("feeling must be happy, sad, fear, anger, disgust, or surprise")
+    return feeling
+
+
+def _journal_note(payload: dict, *, limit: int = 1000) -> str | None:
+    note = (payload.get("note") or "").strip() or None
+    if note and len(note) > limit:
+        raise ValueError(f"note is limited to {limit} characters")
+    return note
+
+
+def _parse_local_dt(raw: str, field: str) -> datetime:
+    try:
+        return datetime.fromisoformat(str(raw).strip())
+    except ValueError as exc:
+        raise ValueError(f"{field} must be a local date and time") from exc
+
+
+def _journal_row(row) -> dict:
+    return {
+        "id": row["id"],
+        "kind": row["kind"] or "event",
+        "start": row["ts"][:16],
+        "end": (row["end_ts"] or "")[:16] or None,
+        "day": row["day"],
+        "stress": row["stress"],
+        "feeling": row["feeling"],
+        "note": row["note"],
+    }
+
+
+@api.get("/journal")
+def list_journal():
+    """Overwhelming moments and the end-of-day review, optionally for one day."""
+    day = (request.args.get("day") or "").strip()
+    if day:
+        try:
+            date.fromisoformat(day)
+        except ValueError:
+            return jsonify({"error": "day must be YYYY-MM-DD"}), 400
+        events = g.db.execute(
+            "SELECT id, ts, end_ts, day, stress, feeling, note, kind FROM wellbeing "
+            "WHERE source = 'journal_event' AND COALESCE(day, substr(ts, 1, 10)) = ? "
+            "ORDER BY ts",
+            (day,),
+        ).fetchall()
+        days = g.db.execute(
+            "SELECT id, ts, end_ts, day, stress, feeling, note, kind FROM wellbeing "
+            "WHERE source = 'journal_day' AND day = ? ORDER BY ts DESC",
+            (day,),
+        ).fetchall()
+        return jsonify({"events": [_journal_row(r) for r in events], "days": [_journal_row(r) for r in days]})
     try:
         limit = min(60, max(1, int(request.args.get("limit", "21"))))
     except ValueError:
         return jsonify({"error": "limit must be an integer"}), 400
-    rows = g.db.execute(
-        "SELECT id, ts, mood, stress, energy, tags, note FROM wellbeing "
-        "WHERE source = 'checkin' ORDER BY ts DESC LIMIT ?",
+    events = g.db.execute(
+        "SELECT id, ts, end_ts, day, stress, feeling, note, kind FROM wellbeing "
+        "WHERE source = 'journal_event' ORDER BY ts DESC LIMIT ?",
         (limit,),
     ).fetchall()
-    items = []
-    for r in rows:
-        try:
-            tags = json.loads(r["tags"] or "[]")
-        except (TypeError, json.JSONDecodeError):
-            tags = []
-        items.append(
-            {
-                "id": r["id"],
-                "t": r["ts"][:16],
-                "emotional_stress": r["stress"],
-                "mood": r["mood"],
-                "energy": r["energy"],
-                "tags": tags,
-                "note": r["note"],
-            }
-        )
-    return jsonify({"checkins": items})
+    days = g.db.execute(
+        "SELECT id, ts, end_ts, day, stress, feeling, note, kind FROM wellbeing "
+        "WHERE source = 'journal_day' ORDER BY day DESC, ts DESC LIMIT ?",
+        (limit,),
+    ).fetchall()
+    return jsonify({"events": [_journal_row(r) for r in events], "days": [_journal_row(r) for r in days]})
 
 
-@api.post("/checkins")
-def create_checkin():
-    """Log emotional/work stress for the coach (self-report, not Whoop)."""
+@api.post("/journal/event")
+def create_journal_event():
+    """Log an overwhelming moment: stress, feeling, optional note, and time span."""
     payload = request.get_json(silent=True) or {}
     try:
-        stress = int(payload.get("emotional_stress"))
-    except (TypeError, ValueError):
-        return jsonify({"error": "emotional_stress must be 0–3 (none → high)"}), 400
-    if not 0 <= stress <= 3:
-        return jsonify({"error": "emotional_stress must be 0–3 (none → high)"}), 400
-
-    mood = payload.get("mood")
-    if mood not in (None, ""):
-        try:
-            mood = int(mood)
-        except (TypeError, ValueError):
-            return jsonify({"error": "mood must be an integer 1–5"}), 400
-        if not 1 <= mood <= 5:
-            return jsonify({"error": "mood must be 1–5"}), 400
-    else:
-        mood = None
-
-    note = (payload.get("note") or "").strip() or None
-    if note and len(note) > 500:
-        return jsonify({"error": "note is limited to 500 characters"}), 400
-
-    tags = payload.get("tags") or []
-    if not isinstance(tags, list):
-        return jsonify({"error": "tags must be a list"}), 400
-    tags = [str(t).strip()[:40] for t in tags if str(t).strip()][:8]
-    if stress >= 2 and "emotional_stress" not in tags:
-        tags.append("emotional_stress")
-    if "work" in (payload.get("context") or "").lower() and "work" not in tags:
-        tags.append("work")
-
-    day = payload.get("date")
-    if day:
-        try:
-            d = date.fromisoformat(str(day))
-        except ValueError:
-            return jsonify({"error": "date must be YYYY-MM-DD"}), 400
-        ts = datetime.combine(d, datetime.min.time()).replace(hour=12).isoformat(timespec="seconds")
-    else:
-        ts = datetime.now().replace(microsecond=0).isoformat(timespec="seconds")
-
+        stress = _journal_stress(payload)
+        feeling = _journal_feeling(payload)
+        note = _journal_note(payload)
+        start = _parse_local_dt(payload.get("start") or "", "start")
+        end = _parse_local_dt(payload.get("end") or "", "end")
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    if end < start:
+        return jsonify({"error": "end must be at or after start"}), 400
+    start_s = start.replace(microsecond=0).isoformat(timespec="seconds")
+    end_s = end.replace(microsecond=0).isoformat(timespec="seconds")
     with g.db:
         cur = g.db.execute(
-            "INSERT INTO wellbeing (ts, mood, stress, energy, tags, note, source) VALUES (?, ?, ?, ?, ?, ?, 'checkin')",
-            (ts, mood, stress, None, json.dumps(tags), note),
+            "INSERT INTO wellbeing (ts, end_ts, day, stress, feeling, note, kind, tags, source) "
+            "VALUES (?, ?, ?, ?, ?, ?, 'event', '[]', 'journal_event')",
+            (start_s, end_s, start.date().isoformat(), stress, feeling, note),
         )
-        checkin_id = cur.lastrowid
+        row_id = cur.lastrowid
     return jsonify(
         {
-            "id": checkin_id,
-            "t": ts[:16],
-            "emotional_stress": stress,
-            "mood": mood,
-            "tags": tags,
+            "id": row_id,
+            "kind": "event",
+            "start": start_s[:16],
+            "end": end_s[:16],
+            "day": start.date().isoformat(),
+            "stress": stress,
+            "feeling": feeling,
             "note": note,
         }
     ), 201
+
+
+@api.post("/journal/day")
+def save_journal_day():
+    """Save or replace the free-text end-of-day review for one date."""
+    payload = request.get_json(silent=True) or {}
+    try:
+        note = _journal_note(payload, limit=2000)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    if not note:
+        return jsonify({"error": "day review is required"}), 400
+    try:
+        day = date.fromisoformat(str(payload.get("day") or ""))
+    except ValueError:
+        return jsonify({"error": "day must be YYYY-MM-DD"}), 400
+    ts = datetime.now().replace(microsecond=0).isoformat(timespec="seconds")
+    day_s = day.isoformat()
+    with g.db:
+        existing = g.db.execute(
+            "SELECT id FROM wellbeing WHERE source = 'journal_day' AND day = ?",
+            (day_s,),
+        ).fetchone()
+        if existing:
+            g.db.execute(
+                "UPDATE wellbeing SET ts = ?, stress = NULL, feeling = NULL, note = ?, kind = 'day' WHERE id = ?",
+                (ts, note, existing["id"]),
+            )
+            row_id = existing["id"]
+        else:
+            cur = g.db.execute(
+                "INSERT INTO wellbeing (ts, day, note, kind, tags, source) "
+                "VALUES (?, ?, ?, 'day', '[]', 'journal_day')",
+                (ts, day_s, note),
+            )
+            row_id = cur.lastrowid
+    return jsonify({"id": row_id, "kind": "day", "day": day_s, "note": note}), 201
 
 
 @api.get("/corrections")

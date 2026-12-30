@@ -585,6 +585,7 @@ def build_context_pack(
             "timezone": settings.get("timezone"),
             "rapid_insulin_name": settings.get("rapid_insulin_name") or None,
             "long_insulin_name": settings.get("long_insulin_name") or None,
+            "insulin_delivery": settings.get("insulin_delivery") or None,
             "carb_ratio": settings.get("carb_ratio"),
             "correction_factor": settings.get("correction_factor"),
             "cv_unstable_pct": settings.get("cv_unstable_pct"),
@@ -990,7 +991,7 @@ def _resolve_day_meals(
             "window_start": start.isoformat(timespec="minutes"),
             "window_end": end.isoformat(timespec="minutes"),
             "note": (
-                f"{window_note} Using Cronometer/logged eating occasions. "
+                f"{window_note} Using {(settings.get('food_source_label') or 'logged').strip()} eating occasions. "
                 "See insulin_carb_review for meal bolus vs later corrections vs recent average I:C."
             ),
         }
@@ -1163,51 +1164,147 @@ def _self_reported_checkins(
     conn: sqlite3.Connection,
     start: datetime,
     end: datetime,
+    *,
+    day: date | None = None,
 ) -> list[dict[str, Any]]:
-    """User emotional/work stress check-ins (not Whoop HR-derived stress)."""
-    rows = conn.execute(
-        "SELECT ts, mood, stress, energy, tags, note FROM wellbeing "
-        "WHERE source = 'checkin' AND ts >= ? AND ts < ? ORDER BY ts",
-        (start.isoformat(timespec="seconds"), end.isoformat(timespec="seconds")),
+    """Journal events overlapping the window, plus that day's end-of-day overview.
+
+    Older 0–3 check-ins are still included so earlier notes are not lost.
+    """
+    start_s = start.isoformat(timespec="seconds")
+    end_s = end.isoformat(timespec="seconds")
+    out: list[dict[str, Any]] = []
+    events = conn.execute(
+        "SELECT ts, end_ts, stress, feeling, note FROM wellbeing "
+        "WHERE source = 'journal_event' AND ts < ? AND COALESCE(end_ts, ts) >= ? "
+        "ORDER BY ts",
+        (end_s, start_s),
     ).fetchall()
-    out = []
-    for r in rows:
-        try:
-            tags = json.loads(r["tags"] or "[]")
-        except (TypeError, json.JSONDecodeError):
-            tags = []
+    for r in events:
         out.append(
             {
+                "kind": "event",
+                "start": r["ts"][:16],
+                "end": (r["end_ts"] or r["ts"])[:16],
+                "stress": r["stress"],
+                "feeling": r["feeling"],
+                "note": r["note"],
+            }
+        )
+    day_key = day.isoformat() if day else start.date().isoformat()
+    overview = conn.execute(
+        "SELECT day, note FROM wellbeing "
+        "WHERE source = 'journal_day' AND day = ?",
+        (day_key,),
+    ).fetchone()
+    if overview and overview["note"]:
+        out.append(
+            {
+                "kind": "day_overview",
+                "day": overview["day"],
+                "note": overview["note"],
+            }
+        )
+    legacy = conn.execute(
+        "SELECT ts, mood, stress, note FROM wellbeing "
+        "WHERE source = 'checkin' AND ts >= ? AND ts < ? ORDER BY ts",
+        (start_s, end_s),
+    ).fetchall()
+    for r in legacy:
+        out.append(
+            {
+                "kind": "legacy_checkin",
                 "t": r["ts"][:16],
-                "emotional_stress": r["stress"],
+                "emotional_stress_0_to_3": r["stress"],
                 "mood": r["mood"],
-                "energy": r["energy"],
-                "tags": tags,
                 "note": r["note"],
             }
         )
     return out
 
 
-def _assess_meal_window(pre: int, peak: int, rise: int, target_high: int) -> str:
-    """How to interpret a meal window — used to stop blaming dinner for a pre-existing high."""
+MEAL_SUCCESS = {
+    "in_range_no_spike",
+    "spiked_back_in_range",
+    "brought_back_in_range",
+    "low_back_in_range",
+}
+MEAL_PROBLEM = {
+    "still_high_at_2h",
+    "low_at_2h",
+    "low_still_low",
+    "high_then_low",
+    "low_then_high",
+    "below_goal_at_2h",
+    "low_still_below_goal",
+}
+MEAL_ACCEPT_LOW = 80
+MEAL_ACCEPT_HIGH = 180
+VERY_HIGH_MEAL = VERY_HIGH  # manual very high: above 250
+
+
+def _assess_meal_window(
+    pre: int,
+    at_2h: int | None,
+    peak_2h: int,
+    nadir_2h: int,
+    target_low: int = MEAL_ACCEPT_LOW,
+    target_high: int = MEAL_ACCEPT_HIGH,
+) -> tuple[str, str]:
+    """Label the meal by the 2-hour landing.
+
+    Acceptable meal range is 80–180. Green only when that landing and the
+    2-hour peak both stayed inside it. Dark red is a 2-hour extreme: under 54
+    or above 250.
+    """
+    if at_2h is None:
+        return "no_2h_reading", "grey"
+
     if pre < LOW:
-        return "started_low"
-    if pre > target_high:
-        return "started_high"
-    if peak <= target_high and rise <= 55:
-        return "well_managed"
-    if peak > target_high and rise >= 40:
-        return "post_meal_high"
-    if peak > target_high:
-        return "mild_overshoot"
-    return "moderate_rise"
+        if at_2h < LOW:
+            label = "low_still_low"
+        elif at_2h < target_low:
+            label = "low_still_below_goal"
+        elif at_2h <= target_high:
+            label = "low_back_in_range"
+        else:
+            label = "low_then_high"
+    elif pre > target_high:
+        if nadir_2h < LOW or at_2h < LOW:
+            label = "high_then_low"
+        elif target_low <= at_2h <= target_high:
+            label = "brought_back_in_range"
+        elif at_2h < target_low:
+            label = "below_goal_at_2h"
+        else:
+            label = "still_high_at_2h"
+    elif at_2h > target_high:
+        label = "still_high_at_2h"
+    elif at_2h < LOW:
+        label = "low_at_2h"
+    elif at_2h < target_low:
+        label = "below_goal_at_2h"
+    elif peak_2h > target_high:
+        label = "spiked_back_in_range"
+    else:
+        label = "in_range_no_spike"
+
+    if at_2h < VERY_LOW or at_2h > VERY_HIGH_MEAL:
+        tone = "dark_red"
+    elif target_low <= at_2h <= target_high:
+        tone = "green" if peak_2h <= target_high else "amber"
+    elif nadir_2h < LOW or peak_2h > VERY_HIGH_MEAL or pre < LOW:
+        tone = "red"
+    else:
+        tone = "amber"
+    return label, tone
 
 
 def _meal_glucose_windows(
     conn: sqlite3.Connection,
     meals: list[dict[str, Any]],
-    target_high: int,
+    target_high: int = MEAL_ACCEPT_HIGH,
+    target_low: int = MEAL_ACCEPT_LOW,
 ) -> list[dict[str, Any]]:
     windows = []
     for meal in meals:
@@ -1234,6 +1331,16 @@ def _meal_glucose_windows(
                 at_2h = round(float(r["mg_dl"]))
                 break
         rise = round(peak - pre)
+        two_h_vals = [pre]
+        for r in post_rows:
+            ts = datetime.fromisoformat(r["ts"])
+            if ts <= meal_ts + timedelta(hours=2):
+                two_h_vals.append(round(float(r["mg_dl"])))
+        peak_2h = max(two_h_vals)
+        nadir_2h = min(two_h_vals)
+        assessment, tone = _assess_meal_window(
+            pre, at_2h, peak_2h, nadir_2h, target_low, target_high
+        )
         lookback_vals = [float(r["mg_dl"]) for r in lookback]
         prior_min = round(min(lookback_vals)) if lookback_vals else None
         prior_max = round(max(lookback_vals)) if lookback_vals else None
@@ -1258,7 +1365,10 @@ def _meal_glucose_windows(
                 "rise_mg_dl": rise,
                 "at_2h_mg_dl": at_2h,
                 "above_target": round(peak) > target_high,
-                "assessment": _assess_meal_window(pre, round(peak), rise, target_high),
+                "peak_2h_mg_dl": peak_2h,
+                "nadir_2h_mg_dl": nadir_2h,
+                "assessment": assessment,
+                "tone": tone,
                 "hours_before": {
                     "min_mg_dl": prior_min,
                     "max_mg_dl": prior_max,
@@ -1428,9 +1538,11 @@ def build_day_context_pack(
         min_readings=analytics.MIN_DAY_READINGS_FOR_CV,
     )
     meals_info = _resolve_day_meals(conn, day, settings, window_start=start, window_end=end)
-    meal_windows = _meal_glucose_windows(conn, meals_info["meals"], settings["target_high"])
+    meal_windows = _meal_glucose_windows(
+        conn, meals_info["meals"], MEAL_ACCEPT_HIGH, MEAL_ACCEPT_LOW
+    )
     meal_patterns = _meal_pattern_flags(conn, meals_info["meals"], meal_windows)
-    checkins = _self_reported_checkins(conn, start, end)
+    checkins = _self_reported_checkins(conn, start, end, day=day)
     corrections = list_corrections(conn, start, end)
 
     # Sleep overlapping this window (typically the night after the day's meals).
@@ -1489,8 +1601,8 @@ def build_day_context_pack(
         "has_workouts": bool(workouts),
         "has_insulin": bool(insulin),
         "has_event_arcs": bool(arcs),
-        "well_managed_meals": sum(1 for w in meal_windows if w.get("assessment") == "well_managed"),
-        "problem_meals": sum(1 for w in meal_windows if w.get("assessment") == "post_meal_high"),
+        "well_managed_meals": sum(1 for w in meal_windows if w.get("assessment") in MEAL_SUCCESS),
+        "problem_meals": sum(1 for w in meal_windows if w.get("assessment") in MEAL_PROBLEM),
         "has_meal_patterns": bool(meal_patterns),
         "has_self_reported_checkins": bool(checkins),
         "has_glucose_corrections": bool(corrections),
@@ -1524,9 +1636,11 @@ def build_day_context_pack(
         "self_reported_checkins": checkins,
         "glucose_corrections": corrections,
         "stress_data_note": (
-            "self_reported_checkins = user's emotional/work stress (preferred). "
-            "Whoop journal 'stress' is HR-linked and often a weak proxy for emotional load — "
-            "do not treat Whoop stress alone as proof of work stress. Sleep is part of mood context."
+            "self_reported_checkins are the user's journal. kind=event is an overwhelming moment "
+            "with stress 1-10, a feeling, and a time span; a day can have several. "
+            "kind=day_overview is the free-text end-of-day review. "
+            "Whoop journal 'stress' is HR-linked and often a weak proxy — do not treat it as proof of emotional load. "
+            "Sleep is part of mood context."
         ),
         "instruction": (
             f"This day pack covers {coverage['window_label']} (not midnight–midnight). "
@@ -1541,8 +1655,9 @@ def build_day_context_pack(
             "omit the finding if you cannot tie it to at least one logged driver. "
             "Name level AND duration_min, then severity. "
             "Use logged food names; absorption speed matters (tablets/beer fast vs high-fat delayed). "
-            "If assessment=well_managed, do not invent a fix. "
-            "Section = primary cause; severity = danger. "
+            "Meal assessment is the 2-hour landing. Do not invent a fix when assessment is "
+            "in_range_no_spike, brought_back_in_range, or low_back_in_range. "
+            "Section is only food, glucose, insulin, sleep, or activity. Severity is the danger. Never use section=safety. "
             "Cite exact times and mg/dL from these examples only."
         ),
     }
@@ -1557,6 +1672,7 @@ def build_day_context_pack(
             "timezone": settings.get("timezone"),
             "rapid_insulin_name": settings.get("rapid_insulin_name") or None,
             "long_insulin_name": settings.get("long_insulin_name") or None,
+            "insulin_delivery": settings.get("insulin_delivery") or None,
             "carb_ratio": settings.get("carb_ratio"),
             "correction_factor": settings.get("correction_factor"),
             "cv_unstable_pct": settings.get("cv_unstable_pct"),

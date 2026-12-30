@@ -104,7 +104,11 @@ def score_case(
     }
     for label in expect.get("should_not_fix_meals") or []:
         w = windows.get(label.lower())
-        if not w or w.get("assessment") != "well_managed":
+        if not w or w.get("assessment") not in {
+            "in_range_no_spike",
+            "brought_back_in_range",
+            "low_back_in_range",
+        }:
             continue
         # Heuristic: try_text naming that meal + change/adjust/bolus/carb
         bad = False
@@ -121,7 +125,14 @@ def score_case(
     for label in expect.get("must_not_blame_meals") or []:
         w = windows.get(label.lower())
         assess = (w or {}).get("assessment")
-        if assess not in {"started_high", "started_low", "well_managed"}:
+        if assess not in {
+            "brought_back_in_range",
+            "low_back_in_range",
+            "in_range_no_spike",
+            "spiked_back_in_range",
+            "high_then_low",
+            "low_still_low",
+        }:
             continue
         blamed = False
         for f in findings:
@@ -152,19 +163,19 @@ def context_sanity(case: dict[str, Any], pack: dict[str, Any]) -> dict[str, Any]
     issues = []
     cid = case["id"]
     if cid == "rebound_not_dinner":
-        if by_label.get("Dinner") != "started_high":
-            issues.append(f"Dinner assessment={by_label.get('Dinner')} expected started_high")
-        if by_label.get("Breakfast") != "well_managed":
+        if by_label.get("Dinner") != "brought_back_in_range":
+            issues.append(f"Dinner assessment={by_label.get('Dinner')} expected brought_back_in_range")
+        if by_label.get("Breakfast") != "in_range_no_spike":
             issues.append(f"Breakfast assessment={by_label.get('Breakfast')}")
         if not any(a.get("kind") == "bolus_while_low" for a in arcs):
             issues.append("missing bolus_while_low arc")
     if cid == "weekend_breakfast_spike_and_hypo_dinner":
-        if by_label.get("Breakfast") != "post_meal_high":
+        if by_label.get("Breakfast") != "in_range_no_spike":
             issues.append(f"Breakfast assessment={by_label.get('Breakfast')}")
-        if by_label.get("Dinner") != "started_low":
-            issues.append(f"Dinner assessment={by_label.get('Dinner')} expected started_low")
+        if by_label.get("Dinner") != "low_back_in_range":
+            issues.append(f"Dinner assessment={by_label.get('Dinner')} expected low_back_in_range")
     if cid == "true_lunch_spike":
-        if by_label.get("Lunch") != "post_meal_high":
+        if by_label.get("Lunch") != "in_range_no_spike":
             issues.append(f"Lunch assessment={by_label.get('Lunch')}")
     return {"id": case["id"], "ok": not issues, "issues": issues, "assessments": by_label}
 

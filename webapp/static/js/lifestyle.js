@@ -37,6 +37,10 @@ export function ensureLifestyle() {
   return Promise.resolve();
 }
 
+export function resetLifestyle() {
+  loaded = false;
+}
+
 function rangeLabel(prefix, data) {
   if (!data.start || !data.end) return prefix;
   return `${prefix} · ${formatShortDate(data.start)} – ${formatShortDate(data.end)}`;
@@ -62,7 +66,7 @@ function renderFood(data) {
   const has = data.has_food;
 
   $("food-range").textContent = has
-    ? rangeLabel("Cronometer", data)
+    ? rangeLabel(data.food_source_label || "Cronometer", { start: data.food_start || data.start, end: data.food_end || data.end })
     : "Import Cronometer servings + daily summary";
 
   $("food-avg-carbs").textContent =
@@ -75,6 +79,72 @@ function renderFood(data) {
   renderMacroLegend(food.macro_pct || {}, has);
   renderStackedMacros(food.daily_macros || food.daily_carbs || []);
   renderInsights("food-insights", has ? food.insights : ["Import Cronometer to see carbs and macros."]);
+  renderFoodDays(has ? food.days || [] : []);
+}
+
+let selectedFoodDay = null;
+
+function renderFoodDays(days) {
+  const wrap = $("food-days");
+  const pills = $("food-day-pills");
+  const detail = $("food-day-detail");
+  if (!wrap || !pills || !detail) return;
+  if (!days.length) {
+    wrap.hidden = true;
+    pills.replaceChildren();
+    detail.replaceChildren();
+    return;
+  }
+  wrap.hidden = false;
+  if (!selectedFoodDay || !days.some((day) => day.date === selectedFoodDay)) {
+    selectedFoodDay = days[0].date;
+  }
+  pills.replaceChildren(
+    ...days.map((day) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "food-day-pill" + (day.date === selectedFoodDay ? " active" : "");
+      button.textContent = formatShortDate(day.date);
+      button.addEventListener("click", () => {
+        selectedFoodDay = day.date;
+        renderFoodDays(days);
+      });
+      return button;
+    }),
+  );
+  const day = days.find((item) => item.date === selectedFoodDay) || days[0];
+  const head = document.createElement("p");
+  head.className = "food-day-total";
+  const bits = [];
+  if (day.carbs != null) bits.push(`${Math.round(day.carbs)} g carbs`);
+  if (day.protein != null) bits.push(`${Math.round(day.protein)} g protein`);
+  if (day.fat != null) bits.push(`${Math.round(day.fat)} g fat`);
+  head.textContent = bits.join(" · ") || "No macros logged";
+  const list = document.createElement("ul");
+  list.className = "food-meal-list";
+  for (const meal of day.meals || []) {
+    const item = document.createElement("li");
+    const title = document.createElement("p");
+    title.className = "food-meal-title";
+    title.textContent = `${meal.time} · ${meal.label}`;
+    item.append(title);
+    const foods = meal.items && meal.items.length ? meal.items : [{ name: meal.label, carbs: meal.carbs, protein: meal.protein, fat: meal.fat, fibre: meal.fibre }];
+    for (const food of foods) {
+      const line = document.createElement("p");
+      line.className = "food-item-line";
+      const name = food.amount ? `${food.name} · ${food.amount}` : food.name;
+      const macros = [
+        food.carbs != null ? `${food.carbs} g carbs` : null,
+        food.protein != null ? `${food.protein} g protein` : null,
+        food.fat != null ? `${food.fat} g fat` : null,
+        food.fibre != null ? `${food.fibre} g fibre` : null,
+      ].filter(Boolean);
+      line.textContent = macros.length ? `${name} — ${macros.join(", ")}` : name;
+      item.append(line);
+    }
+    list.append(item);
+  }
+  detail.replaceChildren(head, list);
 }
 
 function renderInsulinCarb(ic) {
@@ -213,7 +283,7 @@ function renderSleep(data) {
   const weekend = sleep.weekend || {};
   const has = data.has_sleep;
 
-  $("sleep-range").textContent = has ? rangeLabel("Whoop", data) : "Import Whoop sleeps.csv";
+  $("sleep-range").textContent = has ? rangeLabel(data.sleep_source_label || "Whoop", data) : "Import Whoop sleeps.csv";
 
   $("sleep-avg-hours").textContent =
     has && overall.avg_hours != null ? `${overall.avg_hours} h` : "–";
@@ -261,7 +331,7 @@ function renderActivity(data) {
   const has = data.has_activity;
 
   $("activity-range").textContent = has
-    ? rangeLabel("Whoop", data)
+    ? rangeLabel(data.activity_source_label || "Whoop", data)
     : "Import Whoop workouts + physiological cycles";
 
   if (has) {
@@ -279,7 +349,17 @@ function renderActivity(data) {
       $("act-walk-min").textContent = "–";
     }
     $("act-walk-steps").textContent =
-      act.avg_est_steps != null ? `~${Math.round(act.avg_est_steps).toLocaleString()} est. steps` : "";
+      act.avg_est_steps == null
+        ? ""
+        : act.steps_estimated === false
+          ? `${Math.round(act.avg_est_steps).toLocaleString()} steps`
+          : `~${Math.round(act.avg_est_steps).toLocaleString()} est. steps`;
+    const caption = $("activity-caption");
+    if (caption) {
+      caption.textContent = act.steps_estimated === false
+        ? "Walking is separate from training. Steps are the watch count for each day."
+        : "Walking is separate from training. Steps estimated from walk minutes (Whoop has no step export).";
+    }
     if (act.avg_resting_hr != null) {
       $("act-rhr").innerHTML = `${Math.round(act.avg_resting_hr)}<small>bpm</small>`;
     } else {

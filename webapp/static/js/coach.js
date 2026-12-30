@@ -9,7 +9,6 @@ let days = 7;
 let currentDay = null;
 
 const SECTION_LABELS = {
-  safety: "Safety",
   glucose: "Glucose",
   food: "Food",
   sleep: "Sleep",
@@ -17,11 +16,15 @@ const SECTION_LABELS = {
   insulin: "Insulin",
 };
 
+function sectionLabel(section) {
+  return SECTION_LABELS[section] || "Glucose";
+}
+
 export async function loadCoach() {
   if (!currentDay) {
     const bootstrap = await apiGet(`/coach?days=${days}`);
     // Prefer latest glucose day from day endpoint via a recent date in coverage
-    const end = bootstrap.coverage?.window_end || bootstrap.period_end;
+    const end = bootstrap.coverage?.latest_glucose_date || bootstrap.coverage?.window_end || bootstrap.period_end;
     currentDay = end || new Date().toISOString().slice(0, 10);
   }
   const data = await apiGet(`/coach/day?date=${currentDay}`);
@@ -38,6 +41,11 @@ export async function loadCoach() {
 export function ensureCoach() {
   if (!loaded) return loadCoach();
   return Promise.resolve();
+}
+
+export function resetCoach() {
+  loaded = false;
+  currentDay = null;
 }
 
 export function initCoach() {
@@ -231,12 +239,18 @@ function renderDay(data) {
                 ? "logged"
                 : "schedule";
           const assessLabel = {
-            well_managed: "well managed",
-            started_low: "started low",
-            started_high: "started already high",
-            post_meal_high: "post-meal high",
-            mild_overshoot: "mild overshoot",
-            moderate_rise: "moderate rise",
+            low_still_low: "Low, still low at 2h",
+            low_still_below_goal: "Low, still below goal",
+            low_back_in_range: "Low, back in range",
+            low_then_high: "Low, then high",
+            high_then_low: "High, then low",
+            brought_back_in_range: "Brought back in range",
+            still_high_at_2h: "Still high at 2h",
+            in_range_no_spike: "In range, no spike",
+            spiked_back_in_range: "Spiked, back in range",
+            low_at_2h: "Low at 2h",
+            below_goal_at_2h: "Below goal at 2h",
+            no_2h_reading: "No 2h reading",
           };
           const assessKey = win?.assessment || "";
           const assess = assessKey ? assessLabel[assessKey] || assessKey : null;
@@ -255,6 +269,7 @@ function renderDay(data) {
               const chip = document.createElement("span");
               chip.className = "meal-assess";
               chip.dataset.assess = assessKey;
+              chip.dataset.tone = win.tone || "grey";
               chip.textContent = assess;
               metric.append(document.createTextNode(" "), chip);
             }
@@ -327,7 +342,7 @@ function renderCard(finding) {
   const chip = document.createElement("span");
   chip.className = "finding-chip";
   chip.dataset.section = finding.section || "";
-  chip.textContent = SECTION_LABELS[finding.section] || finding.section || "Finding";
+  chip.textContent = sectionLabel(finding.section);
   chips.append(chip);
   const severity = finding.severity || finding.evidence?.severity;
   if (severity) {
@@ -363,6 +378,13 @@ function renderCard(finding) {
     evidence.className = "finding-evidence";
     evidence.textContent = `Examples: ${evidenceDays.map((d) => formatShortDate(d)).join(", ")}`;
     article.append(evidence);
+  }
+  const sources = finding.evidence?.sources || [];
+  if (sources.length) {
+    const sourceLine = document.createElement("p");
+    sourceLine.className = "finding-evidence";
+    sourceLine.textContent = `Book: ${sources.join(", ")}`;
+    article.append(sourceLine);
   }
 
   if (finding.why_it_matters) {
@@ -411,7 +433,7 @@ function renderPreview(data) {
       row.href = "#coach";
       row.className = "coach-preview-item";
       row.innerHTML = `<span class="finding-chip"></span><span class="coach-preview-title"></span>`;
-      row.querySelector(".finding-chip").textContent = SECTION_LABELS[f.section] || f.section;
+      row.querySelector(".finding-chip").textContent = sectionLabel(f.section);
       row.querySelector(".finding-chip").dataset.section = f.section || "";
       row.querySelector(".coach-preview-title").textContent = f.title;
       return row;

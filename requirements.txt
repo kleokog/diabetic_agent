@@ -5,3 +5,5 @@ numpy
 plotly
 pydantic
 openai
+pypdf
+pycryptodome

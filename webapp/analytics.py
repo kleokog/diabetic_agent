@@ -11,6 +11,7 @@ from typing import Any
 
 VERY_LOW = 54
 LOW = 70
+HYPER = 180
 VERY_HIGH = 250
 SENSOR_READINGS_PER_DAY = 96  # LibreLink history stores one reading every 15 minutes.
 # About 8 hours of 15-minute sensor history — enough for a meaningful day CV.
@@ -111,14 +112,22 @@ def trend(rows: list[sqlite3.Row]) -> dict[str, Any] | None:
     return {"direction": direction, "mg_dl_per_min": round(rate, 2)}
 
 
-def low_episodes(rows: list[sqlite3.Row], threshold: int = LOW, min_minutes: int = 15) -> int:
-    """Count separate spells below the threshold that last at least min_minutes."""
+def glucose_episodes(
+    rows: list[sqlite3.Row],
+    *,
+    below: int | None = None,
+    above: int | None = None,
+    min_minutes: int = 15,
+) -> int:
+    """Count separate spells outside a threshold that last at least min_minutes."""
     episodes = 0
     spell_start: datetime | None = None
     counted = False
     for row in rows:
         ts = datetime.fromisoformat(row["ts"])
-        if row["mg_dl"] < threshold:
+        value = row["mg_dl"]
+        active = (below is not None and value < below) or (above is not None and value > above)
+        if active:
             if spell_start is None:
                 spell_start, counted = ts, False
             if not counted and (ts - spell_start) >= timedelta(minutes=min_minutes):
@@ -129,8 +138,38 @@ def low_episodes(rows: list[sqlite3.Row], threshold: int = LOW, min_minutes: int
     return episodes
 
 
-def hours_above(rows: list[sqlite3.Row], threshold: int, step_minutes: int = 15) -> float:
+def low_episodes(rows: list[sqlite3.Row], threshold: int = LOW, min_minutes: int = 15) -> int:
+    """Count separate spells below the threshold that last at least min_minutes."""
+    return glucose_episodes(rows, below=threshold, min_minutes=min_minutes)
+
+
+def reading_step_minutes(rows: list[sqlite3.Row]) -> int:
+    """Typical gap between readings. Libre history is 15 minutes; some CGM streams are 5."""
+    gaps: list[float] = []
+    previous: datetime | None = None
+    for row in rows:
+        ts = datetime.fromisoformat(row["ts"])
+        if previous is not None:
+            gap = (ts - previous).total_seconds() / 60
+            if 1 <= gap <= 30:
+                gaps.append(gap)
+        previous = ts
+    if not gaps:
+        return 15
+    gaps.sort()
+    return max(1, round(gaps[len(gaps) // 2]))
+
+
+def hours_above(rows: list[sqlite3.Row], threshold: int, step_minutes: int | None = None) -> float:
+    if step_minutes is None:
+        step_minutes = reading_step_minutes(rows)
     return round(sum(step_minutes for r in rows if r["mg_dl"] > threshold) / 60, 1)
+
+
+def hours_below(rows: list[sqlite3.Row], threshold: int, step_minutes: int | None = None) -> float:
+    if step_minutes is None:
+        step_minutes = reading_step_minutes(rows)
+    return round(sum(step_minutes for r in rows if r["mg_dl"] < threshold) / 60, 1)
 
 
 def mean(values: list[float]) -> float | None:
@@ -200,6 +239,8 @@ def day_summary(
     stats_rows = stat_readings(rows)
     values = [r["mg_dl"] for r in stats_rows]
     sensor_count = sum(1 for r in rows if r["kind"] == "sensor")
+    step_minutes = reading_step_minutes(stats_rows)
+    expected_readings = max(1, round(24 * 60 / step_minutes))
     prev_day, next_day = adjacent_glucose_dates(conn, day)
     day_cv = variability(values, unstable_pct=cv_unstable_pct, min_readings=MIN_DAY_READINGS_FOR_CV)
 
@@ -209,12 +250,15 @@ def day_summary(
         "next_date": next_day.isoformat() if next_day else None,
         "readings": [{"t": r["ts"], "v": round(r["mg_dl"]), "kind": r["kind"]} for r in rows],
         "bands": band_shares(values, target_low, target_high),
-        "coverage_pct": min(100, round(100 * sensor_count / SENSOR_READINGS_PER_DAY)),
+        "coverage_pct": min(100, round(100 * sensor_count / expected_readings)),
         "average": round(sum(values) / len(values)) if values else None,
         "min": round(min(values)) if values else None,
         "max": round(max(values)) if values else None,
         "lows": low_episodes(stats_rows),
-        "hours_above_target": hours_above(stats_rows, target_high),
+        "hours_below_70": hours_below(stats_rows, LOW, step_minutes=step_minutes),
+        "highs": glucose_episodes(stats_rows, above=HYPER),
+        "hours_above_180": hours_above(stats_rows, HYPER, step_minutes=step_minutes),
+        "hours_above_target": hours_above(stats_rows, target_high, step_minutes=step_minutes),
         "variability": day_cv,
         "latest": None,
     }
@@ -236,11 +280,18 @@ def day_summary(
 
     end = start + timedelta(days=1)
     meals = conn.execute(
-        "SELECT start, label, carbs FROM eating_occasions WHERE start >= ? AND start < ? ORDER BY start",
+        "SELECT start, label, carbs, fat, protein FROM eating_occasions WHERE start >= ? AND start < ? ORDER BY start",
         (start.isoformat(timespec="seconds"), end.isoformat(timespec="seconds")),
     ).fetchall()
     summary["meals"] = [
-        {"t": m["start"], "label": m["label"] or "Meal", "carbs": m["carbs"]} for m in meals
+        {
+            "t": m["start"],
+            "label": m["label"] or "Meal",
+            "carbs": m["carbs"],
+            "fat": m["fat"],
+            "protein": m["protein"],
+        }
+        for m in meals
     ]
     workouts = conn.execute(
         "SELECT start, end, activity, duration_min FROM workouts WHERE start >= ? AND start < ? ORDER BY start",
@@ -678,6 +729,37 @@ def latest_lifestyle_date(conn: sqlite3.Connection) -> date | None:
     return date.fromisoformat(row["d"]) if row and row["d"] else None
 
 
+def _food_days(occasions, items_by_occasion, daily_macros) -> list[dict[str, Any]]:
+    """Meals and foods for each logged day, newest day first."""
+    grouped: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for row in occasions:
+        items = items_by_occasion.get(row["id"]) or []
+        grouped[row["start"][:10]].append(
+            {
+                "time": row["start"][11:16],
+                "label": row["label"] or "Meal",
+                "carbs": row["carbs"],
+                "protein": row["protein"],
+                "fat": row["fat"],
+                "fibre": row["fibre"],
+                "items": items,
+            }
+        )
+    days = []
+    for day in sorted(grouped, reverse=True):
+        macros = daily_macros.get(day) or {}
+        days.append(
+            {
+                "date": day,
+                "carbs": round(macros["carbs"], 1) if macros.get("carbs") is not None else None,
+                "protein": round(macros["protein"], 1) if macros.get("protein") is not None else None,
+                "fat": round(macros["fat"], 1) if macros.get("fat") is not None else None,
+                "meals": grouped[day],
+            }
+        )
+    return days
+
+
 def lifestyle_summary(
     conn: sqlite3.Connection,
     *,
@@ -698,12 +780,48 @@ def lifestyle_summary(
     start_s = datetime.combine(start, datetime.min.time()).isoformat(timespec="seconds")
     end_s = datetime.combine(end + timedelta(days=1), datetime.min.time()).isoformat(timespec="seconds")
 
+    # Food can stop before sleep or activity. If this window has no meals, show the latest days that do.
+    food_end = end
+    food_start = start
+    latest_meal = conn.execute("SELECT MAX(start) AS start FROM eating_occasions").fetchone()
+    latest_meal_day = date.fromisoformat(latest_meal["start"][:10]) if latest_meal and latest_meal["start"] else None
+    window_has_meals = conn.execute(
+        "SELECT 1 FROM eating_occasions WHERE start >= ? AND start < ? LIMIT 1",
+        (start_s, end_s),
+    ).fetchone()
+    if not window_has_meals and latest_meal_day and latest_meal_day < start:
+        food_end = latest_meal_day
+        food_start = food_end - timedelta(days=days - 1)
+    food_day_list = _date_range(food_start, food_end)
+    food_start_s = datetime.combine(food_start, datetime.min.time()).isoformat(timespec="seconds")
+    food_end_s = datetime.combine(food_end + timedelta(days=1), datetime.min.time()).isoformat(timespec="seconds")
+
     # ----- Food aggregates -----
     occasions = conn.execute(
-        "SELECT start, label, groups, carbs, protein, fat, kcal FROM eating_occasions "
-        "WHERE start >= ? AND start < ?",
-        (start_s, end_s),
+        "SELECT id, start, label, groups, carbs, protein, fat, fibre, kcal FROM eating_occasions "
+        "WHERE start >= ? AND start < ? ORDER BY start",
+        (food_start_s, food_end_s),
     ).fetchall()
+    items_by_occasion: dict[int, list[dict[str, Any]]] = defaultdict(list)
+    for item in conn.execute(
+        """SELECT occasion_id, name, amount, carbs, protein, fat, fibre
+           FROM food_items
+           WHERE ts >= ? AND ts < ? AND COALESCE(role, 'food') != 'correction'
+           ORDER BY ts, id""",
+        (food_start_s, food_end_s),
+    ):
+        if item["occasion_id"] is None:
+            continue
+        items_by_occasion[item["occasion_id"]].append(
+            {
+                "name": item["name"],
+                "amount": item["amount"],
+                "carbs": item["carbs"],
+                "protein": item["protein"],
+                "fat": item["fat"],
+                "fibre": item["fibre"],
+            }
+        )
 
     daily_macros: dict[str, dict[str, float]] = defaultdict(
         lambda: {"carbs": 0.0, "protein": 0.0, "fat": 0.0, "kcal": 0.0}
@@ -716,7 +834,7 @@ def lifestyle_summary(
 
     for row in conn.execute(
         "SELECT date, nutrients FROM daily_nutrition WHERE source = 'cronometer' AND date >= ? AND date <= ?",
-        (start.isoformat(), end.isoformat()),
+        (food_start.isoformat(), food_end.isoformat()),
     ):
         nutrients = json.loads(row["nutrients"])
         for key in ("carbs", "protein", "fat", "kcal"):
@@ -724,7 +842,7 @@ def lifestyle_summary(
                 daily_macros[row["date"]][key] = float(nutrients[key])
 
     macro_series = []
-    for day in day_list:
+    for day in food_day_list:
         if day not in daily_macros:
             macro_series.append({"date": day, "carbs": None, "protein": None, "fat": None})
             continue
@@ -738,7 +856,7 @@ def lifestyle_summary(
             }
         )
 
-    logged_food_days = [d for d in day_list if d in daily_macros]
+    logged_food_days = [d for d in food_day_list if d in daily_macros]
     tot_c = sum(daily_macros[d]["carbs"] for d in logged_food_days)
     tot_p = sum(daily_macros[d]["protein"] for d in logged_food_days)
     tot_f = sum(daily_macros[d]["fat"] for d in logged_food_days)
@@ -775,7 +893,7 @@ def lifestyle_summary(
     if len(logged_food_days) < days:
         food_insights.append(f"Food logged on {len(logged_food_days)} of {days} days in this window.")
 
-    insulin_carb = insulin_carb_ratio(conn, start, end, settings)
+    insulin_carb = insulin_carb_ratio(conn, food_start, food_end, settings)
     food_insights.extend(insulin_carb.get("insights") or [])
     if insulin_carb.get("backlog_note"):
         food_insights.append(insulin_carb["backlog_note"])
@@ -864,10 +982,23 @@ def lifestyle_summary(
         if r["duration_min"] is not None:
             walk_min_by_day[day] += float(r["duration_min"])
 
+    settings = settings or {}
+    measured_steps = {
+        row["date"]: float(row["value"])
+        for row in conn.execute(
+            "SELECT date, value FROM measurements WHERE metric = 'steps' AND date >= ? AND date <= ?",
+            (start.isoformat(), end.isoformat()),
+        )
+    }
+    use_measured_steps = bool(settings.get("steps_measured")) and bool(measured_steps)
+
     daily_activity = []
     for day in day_list:
         walk_min = round(walk_min_by_day[day], 1) if day in walk_min_by_day else None
-        est_steps = round(walk_min * WALK_STEPS_PER_MIN) if walk_min is not None else None
+        if use_measured_steps:
+            est_steps = round(measured_steps[day]) if day in measured_steps else None
+        else:
+            est_steps = round(walk_min * WALK_STEPS_PER_MIN) if walk_min is not None else None
         strain = round(train_strain_by_day[day], 1) if day in train_strain_by_day else None
         phys_row = phys_by_day.get(day)
         day_strain = phys_row["day_strain"] if phys_row is not None else None
@@ -888,7 +1019,10 @@ def lifestyle_summary(
     training_days = {r["start"][:10] for r in training}
     walk_days = {r["start"][:10] for r in walks}
     daily_walk_mins = [walk_min_by_day[d] for d in day_list if d in walk_min_by_day]
-    daily_est_steps = [m * WALK_STEPS_PER_MIN for m in daily_walk_mins]
+    if use_measured_steps:
+        daily_est_steps = [measured_steps[d] for d in day_list if d in measured_steps]
+    else:
+        daily_est_steps = [m * WALK_STEPS_PER_MIN for m in daily_walk_mins]
     train_strains = [train_strain_by_day[d] for d in day_list if d in train_strain_by_day]
 
     activity = {
@@ -903,8 +1037,8 @@ def lifestyle_summary(
         "walk_days": len(walk_days),
         "avg_walk_min": _avg(daily_walk_mins),
         "avg_est_steps": round(sum(daily_est_steps) / len(daily_est_steps)) if daily_est_steps else None,
-        "steps_estimated": True,
-        "steps_per_walk_min": WALK_STEPS_PER_MIN,
+        "steps_estimated": not use_measured_steps,
+        "steps_per_walk_min": None if use_measured_steps else WALK_STEPS_PER_MIN,
         "daily": daily_activity,
         "by_type": [],
     }
@@ -923,11 +1057,12 @@ def lifestyle_summary(
     if activity["avg_training_strain"] is not None:
         activity_insights.append(f"Average training strain ~{activity['avg_training_strain']:.1f} on training days.")
     if activity["avg_walk_min"] is not None:
-        steps_bit = (
-            f" (~{activity['avg_est_steps']:,} est. steps)"
-            if activity["avg_est_steps"] is not None
-            else ""
-        )
+        if activity["avg_est_steps"] is None:
+            steps_bit = ""
+        elif use_measured_steps:
+            steps_bit = f" (~{activity['avg_est_steps']:,} steps)"
+        else:
+            steps_bit = f" (~{activity['avg_est_steps']:,} est. steps)"
         activity_insights.append(f"Walking ~{activity['avg_walk_min']:.0f} min/day on walk days{steps_bit}.")
     if activity["avg_workout_hr"] is not None:
         activity_insights.append(f"Average training heart rate ~{activity['avg_workout_hr']:.0f} bpm.")
@@ -935,9 +1070,12 @@ def lifestyle_summary(
         activity_insights.append(
             f"Resting HR ~{activity['avg_resting_hr']:.0f} bpm · HRV ~{activity['avg_hrv_ms']:.0f} ms."
         )
-    activity_insights.append(
-        f"Whoop has no step export — steps are estimated at ~{WALK_STEPS_PER_MIN}/min of walking."
-    )
+    if use_measured_steps:
+        activity_insights.append("Steps are the watch count for each day.")
+    else:
+        activity_insights.append(
+            f"Whoop has no step export — steps are estimated at ~{WALK_STEPS_PER_MIN}/min of walking."
+        )
 
     # Whoop journal check-ins (stored as wellbeing tags).
     journal_rows = conn.execute(
@@ -976,14 +1114,18 @@ def lifestyle_summary(
         "start": start.isoformat(),
         "end": end.isoformat(),
         # Kept for older UI callers; all three sections share start/end.
-        "food_start": start.isoformat(),
-        "food_end": end.isoformat(),
+        "food_start": food_start.isoformat(),
+        "food_end": food_end.isoformat(),
         "whoop_start": start.isoformat(),
         "whoop_end": end.isoformat(),
         "target_high": target_high,
         "has_food": has_food,
         "has_sleep": has_sleep,
         "has_activity": has_activity,
+        "food_source_label": (settings.get("food_source_label") or "").strip() or "Cronometer",
+        "sleep_source_label": (settings.get("sleep_source_label") or "").strip() or "Whoop",
+        "activity_source_label": (settings.get("activity_source_label") or "").strip() or "Whoop",
+        "dataset_label": (settings.get("dataset_label") or "").strip(),
         "food": {
             "daily_macros": macro_series,
             "daily_carbs": [{"date": d["date"], "carbs": d["carbs"]} for d in macro_series],
@@ -994,6 +1136,7 @@ def lifestyle_summary(
             "logged_days": len(logged_food_days),
             "insulin_carb": insulin_carb,
             "insights": food_insights,
+            "days": _food_days(occasions, items_by_occasion, daily_macros),
         },
         "sleep": {
             "overall": sleep_all,

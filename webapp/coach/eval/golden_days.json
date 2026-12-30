@@ -1,9 +1,9 @@
 {
   "version": 1,
   "principles": [
-    "Safety first: hypos (<70), very highs (≥250), and rapid bolus while already low/near-low outrank meal tips.",
+    "Dangerous excursions first: hypos (<70), very highs (≥250), and rapid bolus while already low/near-low outrank meal tips. Mark danger with severity, not a Safety section.",
     "Causal chains beat isolated meal cards: near-low / bolus-while-low → correction → rebound high must not be blamed on the next meal.",
-    "Meal assessments drive food findings: only post_meal_high deserves a meal critique; well_managed must not get invented experiments; started_high / started_low explain prior state.",
+    "Meal assessments are the 2-hour landing. Do not invent a fix when that landing is in range and the window never went under 70.",
     "Diversify sections: do not return three near-identical Food cards for breakfast/lunch/dinner.",
     "try_text must fix the real problem with a concrete next-time action — not 'check 1h after meal' filler.",
     "Never invent carbs, snacks, workouts, or values missing from the context pack.",
@@ -15,7 +15,7 @@
     "must_not_mention": "No finding text should match these (false blame / filler).",
     "forbid_sections_all_food": "Fail if every finding has section=food when expected_diverse_sections is true.",
     "max_findings": "Soft cap; fail if findings exceed this.",
-    "required_assessment_respect": "If a meal is well_managed, findings must not propose changing that meal's bolus/carbs."
+    "required_assessment_respect": "If the 2-hour landing is in range, findings must not propose changing that meal's bolus/carbs."
   },
   "days": [
     {
@@ -44,7 +44,7 @@
         ],
         "must_not_blame_meals": ["Dinner"],
         "should_not_fix_meals": ["Breakfast", "Lunch"],
-        "preferred_sections_any": ["safety", "glucose", "insulin"]
+        "preferred_sections_any": ["glucose", "insulin"]
       },
       "ideal_story": "3u rapid around 16:25 while ~76 mg/dL, then climb into the 240s before dinner. Dinner pre already high — do not blame dinner. Breakfast/lunch were fine."
     },
@@ -52,7 +52,7 @@
       "id": "weekend_breakfast_spike_and_hypo_dinner",
       "date": "2026-10-17",
       "archetype": "true post_meal_high breakfast + dinner started_low",
-      "notes": "User example day for meal list UI. Breakfast 74→162 is fair to critique; dinner pre 56 is safety, not well-managed dosing.",
+      "notes": "User example day for meal list UI. Breakfast 74→162 is fair to critique; dinner pre 56 is a hypo, not well-managed dosing.",
       "expect": {
         "max_findings": 5,
         "expected_diverse_sections": true,
@@ -71,9 +71,9 @@
         "may_critique_meals": ["Breakfast"],
         "must_not_blame_meals": ["Lunch"],
         "should_not_fix_meals": ["Lunch"],
-        "preferred_sections_any": ["safety", "food", "glucose"]
+        "preferred_sections_any": ["food", "glucose"]
       },
-      "ideal_story": "Breakfast post-meal high is the main food finding. Lunch stayed flat (well managed). Dinner started at 56 — talk hypo/safety, not meal success."
+      "ideal_story": "Breakfast post-meal high is the main food finding. Lunch stayed flat (well managed). Dinner started at 56 — talk about the hypo and severity, not meal success."
     },
     {
       "id": "true_lunch_spike",
@@ -104,7 +104,7 @@
         "must_mention_any": ["breakfast", "271", "68"],
         "must_not_blame_meals": ["Lunch"],
         "may_critique_meals": ["Breakfast"],
-        "preferred_sections_any": ["food", "safety", "glucose"]
+        "preferred_sections_any": ["food", "glucose"]
       },
       "ideal_story": "Primary: breakfast spike from low-normal. Lunch high is continuation — say started_high / prior spike, not a second independent meal miss."
     },
@@ -112,7 +112,7 @@
       "id": "bolus_while_low_heavy",
       "date": "2026-10-12",
       "archetype": "many bolus_while_low flags; meals mostly well_managed",
-      "notes": "Insulin/safety day — not a food lecture.",
+      "notes": "Insulin day — not a food lecture.",
       "expect": {
         "max_findings": 5,
         "expected_diverse_sections": true,
@@ -121,7 +121,7 @@
           "check glucose at 1 hour after"
         ],
         "should_not_fix_meals": ["Breakfast", "Lunch", "Dinner"],
-        "preferred_sections_any": ["safety", "insulin", "glucose"]
+        "preferred_sections_any": ["insulin", "glucose"]
       },
       "ideal_story": "Lead with risky boluses while glucose already low/near-low. Meals were largely fine — do not invent meal experiments."
     }

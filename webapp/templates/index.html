@@ -6,6 +6,11 @@
       <span class="brand-mark" aria-hidden="true"></span>
       <span class="brand-name">DiaBeatThis</span>
     </div>
+    <label class="user-picker user-picker-rail">
+      <span class="user-picker-label">User</span>
+      <select id="user-select-rail" aria-label="Choose user"></select>
+    </label>
+    <p class="device-meta" id="device-rail" hidden></p>
     <nav class="rail-nav">
       <a href="#today" class="nav-item" data-nav="today"><svg class="icon"><use href="#i-today"/></svg><span>Today</span></a>
       <a href="#trends" class="nav-item" data-nav="trends"><svg class="icon"><use href="#i-trends"/></svg><span>Trends</span></a>
@@ -13,12 +18,18 @@
       <a href="#coach" class="nav-item" data-nav="coach"><svg class="icon"><use href="#i-coach"/></svg><span>Coach</span></a>
       <a href="#journal" class="nav-item" data-nav="journal"><svg class="icon"><use href="#i-journal"/></svg><span>Journal</span></a>
     </nav>
+    {% if not share_mode %}
     <button type="button" class="btn btn-primary rail-log" data-open-sheet><svg class="icon"><use href="#i-plus"/></svg><span>Log</span></button>
+    {% endif %}
     <a href="#settings" class="nav-item rail-settings" data-nav="settings"><svg class="icon"><use href="#i-settings"/></svg><span>Settings</span></a>
   </aside>
 
   <header class="topbar">
     <span class="brand-mark" aria-hidden="true"></span>
+    <label class="user-picker">
+      <span class="sr-only">User</span>
+      <select id="user-select" aria-label="Choose user"></select>
+    </label>
     <a href="#settings" class="icon-btn" aria-label="Settings" data-nav="settings"><svg class="icon"><use href="#i-settings"/></svg></a>
   </header>
 
@@ -36,11 +47,13 @@
         </div>
       </header>
 
+      <p class="device-line" id="device-line" hidden></p>
+
       <div class="notice" id="stale-notice" hidden>
         <p id="stale-text"></p>
         <div class="notice-actions">
           <button type="button" class="notice-link" id="stale-jump" hidden>Show latest day</button>
-          <button type="button" class="notice-link" data-open-sheet>Add data</button>
+          {% if not share_mode %}<button type="button" class="notice-link" data-open-sheet>Add data</button>{% endif %}
         </div>
       </div>
 
@@ -128,12 +141,14 @@
 
       <div class="stat-grid" aria-label="Day details">
         <div class="stat accent-low">
-          <span class="stat-label">Lows below 70</span>
+          <span class="stat-label">Hypos below 70</span>
           <span class="stat-value" id="stat-lows">–</span>
+          <span class="stat-caption" id="stat-lows-meta"></span>
         </div>
         <div class="stat accent-high">
-          <span class="stat-label" id="stat-above-label">Hours above</span>
+          <span class="stat-label">Hypers above 180</span>
           <span class="stat-value" id="stat-above">–</span>
+          <span class="stat-caption" id="stat-above-meta"></span>
         </div>
         <div class="stat accent-rapid">
           <span class="stat-label">Rapid insulin</span>
@@ -174,7 +189,7 @@
 
       <div class="notice" id="trends-notice" hidden>
         <p id="trends-notice-text"></p>
-        <button type="button" class="notice-link" data-open-sheet>Add data</button>
+        {% if not share_mode %}<button type="button" class="notice-link" data-open-sheet>Add data</button>{% endif %}
       </div>
 
       <article class="card tir-card">
@@ -294,7 +309,7 @@
 
       <div class="notice" id="lifestyle-notice" hidden>
         <p id="lifestyle-notice-text"></p>
-        <button type="button" class="notice-link" data-open-sheet>Add data</button>
+        {% if not share_mode %}<button type="button" class="notice-link" data-open-sheet>Add data</button>{% endif %}
       </div>
 
       <article class="card life-card" id="food-card">
@@ -339,6 +354,13 @@
           <li><span class="macro-swatch macro-fat"></span>Fat</li>
         </ul>
         <ul class="life-insights" id="food-insights"></ul>
+        <div class="food-days" id="food-days" hidden>
+          <div class="food-day-nav">
+            <p class="card-label">Daily food</p>
+            <div class="food-day-pills" id="food-day-pills" role="group" aria-label="Food day"></div>
+          </div>
+          <div id="food-day-detail"></div>
+        </div>
       </article>
 
       <article class="card life-card" id="sleep-card">
@@ -498,66 +520,75 @@
         <div>
           <p class="eyebrow">Journal</p>
           <h1>Journal</h1>
-          <p class="muted">Mood for the coach, and glucose tablets (Dextro Energy and similar) used to treat a low. The same tablets are picked up if you log them in Cronometer.</p>
+          <p class="muted">Add every overwhelming moment of the day, then write the day in your own words.</p>
         </div>
       </header>
 
-      <form class="card settings-card" id="checkin-form" novalidate>
-        <header class="card-head"><div><h2>How stressed did you feel?</h2><p class="muted">Self-report for the coach — not a medical score.</p></div></header>
-        <label class="field"><span class="field-label">Emotional stress</span>
-          <select name="emotional_stress" required>
-            <option value="0">None</option>
-            <option value="1">Mild</option>
-            <option value="2" selected>Moderate</option>
-            <option value="3">High</option>
-          </select>
-        </label>
-        <label class="field"><span class="field-label">Mood (optional)</span>
-          <select name="mood">
-            <option value="">—</option>
-            <option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option>
-          </select>
-        </label>
-        <label class="check"><input type="checkbox" name="work_stress" /><span>Related to work</span></label>
-        <label class="field"><span class="field-label">Note (optional)</span>
-          <input type="text" name="note" maxlength="500" placeholder="e.g. tough Friday deadline, meetings all day" />
-        </label>
-        <div class="form-foot">
-          <p class="form-message" id="checkin-message" hidden></p>
-          <button type="submit" class="btn btn-primary">Save check-in</button>
-        </div>
-      </form>
+      <label class="field journal-day-field">
+        <span class="field-label">Day</span>
+        <input type="date" id="journal-day" required />
+      </label>
 
       <article class="card settings-card">
-        <header class="card-head"><div><h2>Recent check-ins</h2></div></header>
-        <ul class="life-insights" id="checkin-list"></ul>
+        <header class="card-head">
+          <div>
+            <h2>Overwhelming moments</h2>
+            <p class="muted">Add as many as you need. Stress is 1–10.</p>
+          </div>
+          <button type="button" class="journal-add" id="journal-add-moment" aria-label="Add an overwhelming moment">+</button>
+        </header>
+        <ul class="journal-moments" id="journal-event-list"></ul>
+        <div id="journal-moment-forms"></div>
+        <p class="form-message" id="journal-event-message" hidden></p>
       </article>
 
-      <form class="card settings-card" id="correction-form" novalidate>
-        <header class="card-head"><div><h2>Glucose tablet</h2><p class="muted">Log Dextro Energy or another fast sugar you took for a low. Cronometer entries named the same way are imported too.</p></div></header>
-        <label class="field"><span class="field-label">When</span>
-          <input type="datetime-local" name="ts" required />
-        </label>
-        <label class="field"><span class="field-label">Product</span>
-          <input type="text" name="name" value="Dextro Energy" maxlength="120" required />
-        </label>
-        <label class="field"><span class="field-label">Tablets</span>
-          <input type="number" name="tablets" min="1" max="30" step="1" value="1" />
-        </label>
-        <label class="field"><span class="field-label">Carbs (g, optional)</span>
-          <input type="number" name="carbs" min="0" max="120" step="0.1" placeholder="leave blank if unknown" />
+      <form class="card settings-card" id="journal-day-form" novalidate>
+        <header class="card-head"><div><h2>End of day</h2><p class="muted">A free note for how the day felt.</p></div></header>
+        <label class="field">
+          <span class="field-label">Day review</span>
+          <textarea class="journal-day-note" name="note" rows="5" maxlength="2000" placeholder="How the day felt, in your own words."></textarea>
         </label>
         <div class="form-foot">
-          <p class="form-message" id="correction-message" hidden></p>
-          <button type="submit" class="btn btn-primary">Save tablet</button>
+          <p class="form-message" id="journal-day-message" hidden></p>
+          <button type="submit" class="btn btn-primary">Save day</button>
         </div>
       </form>
-
-      <article class="card settings-card">
-        <header class="card-head"><div><h2>Recent tablets</h2></div></header>
-        <ul class="life-insights" id="correction-list"></ul>
-      </article>
     </section>
+
+    <template id="journal-moment-template">
+      <form class="journal-moment-form" novalidate>
+        <div class="field-row">
+          <label class="field"><span class="field-label">From</span>
+            <input type="datetime-local" name="start" required />
+          </label>
+          <label class="field"><span class="field-label">Until</span>
+            <input type="datetime-local" name="end" required />
+          </label>
+        </div>
+        <label class="field"><span class="field-label">Emotional stress <strong class="journal-stress-value">5</strong>/10</span>
+          <input type="range" name="stress" min="1" max="10" step="1" value="5" />
+        </label>
+        <fieldset class="feeling-pick">
+          <legend class="field-label">Feeling</legend>
+          <div class="feeling-row">
+            <button type="button" class="feeling-btn" data-feeling="happy" aria-pressed="false"><span>😊</span>Happy</button>
+            <button type="button" class="feeling-btn" data-feeling="sad" aria-pressed="false"><span>😢</span>Sad</button>
+            <button type="button" class="feeling-btn" data-feeling="fear" aria-pressed="false"><span>😨</span>Fear</button>
+            <button type="button" class="feeling-btn" data-feeling="anger" aria-pressed="false"><span>😠</span>Anger</button>
+            <button type="button" class="feeling-btn" data-feeling="disgust" aria-pressed="false"><span>🤢</span>Disgust</button>
+            <button type="button" class="feeling-btn" data-feeling="surprise" aria-pressed="false"><span>😲</span>Surprise</button>
+          </div>
+          <input type="hidden" name="feeling" value="" />
+        </fieldset>
+        <label class="field"><span class="field-label">What happened (optional)</span>
+          <textarea name="note" rows="3" maxlength="1000" placeholder="A sentence is enough."></textarea>
+        </label>
+        <div class="form-foot">
+          <button type="button" class="btn btn-ghost journal-cancel-moment">Cancel</button>
+          <button type="submit" class="btn btn-primary">Save moment</button>
+        </div>
+      </form>
+    </template>
 
     <!-- Import -->
     <section class="view" data-view="import" hidden>
@@ -744,7 +775,9 @@
   <nav class="tabbar" aria-label="Main navigation">
     <a href="#today" class="tab" data-nav="today"><svg class="icon"><use href="#i-today"/></svg><span>Today</span></a>
     <a href="#trends" class="tab" data-nav="trends"><svg class="icon"><use href="#i-trends"/></svg><span>Trends</span></a>
+    {% if not share_mode %}
     <button type="button" class="tab tab-log" data-open-sheet aria-label="Log something"><span class="tab-log-button"><svg class="icon"><use href="#i-plus"/></svg></span></button>
+    {% endif %}
     <a href="#lifestyle" class="tab" data-nav="lifestyle"><svg class="icon"><use href="#i-meal"/></svg><span>Lifestyle</span></a>
     <a href="#coach" class="tab" data-nav="coach"><svg class="icon"><use href="#i-coach"/></svg><span>Coach</span></a>
   </nav>
@@ -770,19 +803,22 @@
       <button type="button" class="log-tile" disabled><svg class="icon"><use href="#i-pen"/></svg><span>Insulin</span><small>Coming next</small></button>
       <button type="button" class="log-tile" disabled><svg class="icon"><use href="#i-meal"/></svg><span>Food</span><small>Coming next</small></button>
       <button type="button" class="log-tile" disabled><svg class="icon"><use href="#i-activity"/></svg><span>Activity</span><small>Coming next</small></button>
-      <button type="button" class="log-tile" id="log-correction">
-        <svg class="icon"><use href="#i-drop"/></svg>
-        <span>Glucose tablet</span>
-        <small>Dextro Energy and similar</small>
-      </button>
       <button type="button" class="log-tile" id="log-checkin">
         <svg class="icon"><use href="#i-mood"/></svg>
-        <span>Check-in</span>
-        <small>Emotional / work stress</small>
+        <span>Journal</span>
+        <small>Moments and the day</small>
       </button>
     </div>
     <p class="form-message" id="log-sheet-message" hidden></p>
   </div>
 </div>
+{% if share_mode %}
+  <footer class="share-note">
+    <p>Manchester T1D-UOM study users only. Alsuhaymi et al., Scientific Data (2025),
+      <a href="https://doi.org/10.1038/s41597-025-05695-1">doi.org/10.1038/s41597-025-05695-1</a>,
+      dataset <a href="https://doi.org/10.5281/zenodo.15169263">T1D-UOM on Zenodo</a>, CC BY 4.0.
+      Not medical advice.</p>
+  </footer>
+{% endif %}
 <script type="module" src="{{ asset_url('js/app.js') }}"></script>
 {% endblock %}

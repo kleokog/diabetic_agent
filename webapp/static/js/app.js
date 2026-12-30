@@ -1,10 +1,11 @@
-import { ensureCoach, initCoach, loadCoach } from "./coach.js";
+import { ensureCoach, initCoach, loadCoach, resetCoach } from "./coach.js";
 import { initImports, loadImportHistory, showImportView } from "./imports.js";
 import { ensureJournal, initJournal } from "./journal.js";
-import { ensureLifestyle, initLifestyle, loadLifestyle } from "./lifestyle.js";
+import { ensureLifestyle, initLifestyle, loadLifestyle, resetLifestyle } from "./lifestyle.js";
 import { initSettings, loadSettings } from "./settings.js";
-import { ensureTrends, initTrends, loadTrends } from "./trends.js";
+import { ensureTrends, initTrends, loadTrends, resetTrends } from "./trends.js";
 import { initToday, loadToday, redrawChart } from "./today.js";
+import { apiGet, apiPost } from "./api.js";
 
 const VIEWS = ["today", "trends", "lifestyle", "coach", "journal", "settings", "import"];
 const NAV_FOR_VIEW = { import: "settings" };
@@ -67,11 +68,6 @@ function initSheet() {
     close();
     window.location.hash = "journal";
   });
-  document.getElementById("log-correction")?.addEventListener("click", () => {
-    close();
-    window.location.hash = "journal";
-    document.getElementById("correction-form")?.scrollIntoView({ block: "start" });
-  });
   document.getElementById("log-sync-libre")?.addEventListener("click", async () => {
     if (!message) return;
     message.hidden = false;
@@ -123,5 +119,84 @@ initImports(() => {
   loadImportHistory().catch(showError);
 });
 showView();
-loadToday().catch(showError);
-loadCoach().catch(showError);
+bootProfiles().catch(showError);
+
+let switchingProfile = false;
+
+async function bootProfiles() {
+  await loadProfiles();
+  await loadToday();
+  await loadCoach();
+}
+
+async function loadProfiles() {
+  const data = await apiGet("/profiles");
+  fillUserSelects(data.profiles || [], data.current);
+  const current = (data.profiles || []).find((profile) => profile.id === data.current);
+  showProfile(current);
+}
+
+function fillUserSelects(profiles, current) {
+  for (const id of ["user-select", "user-select-rail"]) {
+    const select = document.getElementById(id);
+    if (!select) continue;
+    select.replaceChildren();
+    for (const profile of profiles) {
+      const option = document.createElement("option");
+      option.value = profile.id;
+      option.textContent = profile.label;
+      select.append(option);
+    }
+    select.value = current;
+    if (!select.dataset.bound) {
+      select.addEventListener("change", () => switchProfile(select.value).catch(showError));
+      select.dataset.bound = "1";
+    }
+  }
+}
+
+function showProfile(profile) {
+  const label = profile?.label || "";
+  const devices = profile
+    ? `Glucose: ${profile.glucose_device} · Insulin: ${profile.insulin_device}`
+    : "";
+  const rail = document.getElementById("device-rail");
+  if (rail) {
+    rail.hidden = !devices;
+    rail.textContent = devices;
+  }
+  const line = document.getElementById("device-line");
+  if (line && devices) {
+    line.hidden = false;
+    line.textContent = devices;
+  }
+  document.title = label ? `DiaBeatThis · ${label}` : "DiaBeatThis";
+}
+
+async function switchProfile(profileId) {
+  if (switchingProfile || !profileId) return;
+  switchingProfile = true;
+  try {
+    const profile = await apiPost("/profile", { id: profileId });
+    resetCoach();
+    resetTrends();
+    resetLifestyle();
+    for (const id of ["user-select", "user-select-rail"]) {
+      const select = document.getElementById(id);
+      if (select) select.value = profile.id;
+    }
+    showProfile(profile);
+    await loadToday();
+    await loadCoach();
+    const view = currentView();
+    if (view === "trends") await loadTrends();
+    if (view === "lifestyle") await loadLifestyle();
+    if (view === "journal") await ensureJournal();
+    if (view === "settings") {
+      await loadSettings();
+      await loadImportHistory();
+    }
+  } finally {
+    switchingProfile = false;
+  }
+}

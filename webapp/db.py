@@ -272,7 +272,19 @@ SCHEMA_V3 = """
 ALTER TABLE food_items ADD COLUMN role TEXT NOT NULL DEFAULT 'food';
 """
 
-MIGRATIONS: list[tuple[int, str]] = [(1, SCHEMA_V1), (2, SCHEMA_V2), (3, SCHEMA_V3)]
+SCHEMA_V4 = """
+ALTER TABLE wellbeing ADD COLUMN kind TEXT;
+ALTER TABLE wellbeing ADD COLUMN feeling TEXT;
+ALTER TABLE wellbeing ADD COLUMN end_ts TEXT;
+ALTER TABLE wellbeing ADD COLUMN day TEXT;
+"""
+
+MIGRATIONS: list[tuple[int, str]] = [
+    (1, SCHEMA_V1),
+    (2, SCHEMA_V2),
+    (3, SCHEMA_V3),
+    (4, SCHEMA_V4),
+]
 
 DEFAULT_SETTINGS: dict[str, Any] = {
     "name": "",
@@ -319,6 +331,16 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "fat_carb_threshold_g": 15,
     "cv_unstable_pct": 36,
     "coach_brief": "",
+    # Optional labels for a research copy of the app. Empty keeps the usual Libre / Cronometer / Whoop wording.
+    "insulin_delivery": "",
+    "dataset_label": "",
+    "food_source_label": "",
+    "sleep_source_label": "",
+    "activity_source_label": "",
+    "glucose_source_label": "",
+    "glucose_device": "",
+    "insulin_device": "",
+    "steps_measured": False,
     # LibreLinkUp (unofficial API) — share LibreLink → LibreLinkUp, then sync ~12h CGM.
     "librelinkup_email": "",
     "librelinkup_password": "",
@@ -333,7 +355,7 @@ INTEGER_SETTINGS = {
     "priming_shot_count",
 }
 NUMBER_SETTINGS = {"long_acting_min_units", "priming_max_units", "cv_unstable_pct", "fat_carb_threshold_g"}
-BOOLEAN_SETTINGS = {"pen_prime_enabled"}
+BOOLEAN_SETTINGS = {"pen_prime_enabled", "steps_measured"}
 
 
 def db_path() -> Path:

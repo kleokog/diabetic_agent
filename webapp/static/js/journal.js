@@ -1,6 +1,13 @@
 import { apiGet, apiPost } from "./api.js";
 
-const STRESS_LABELS = ["None", "Mild", "Moderate", "High"];
+const FEELING_EMOJI = {
+  happy: "😊",
+  sad: "😢",
+  fear: "😨",
+  anger: "😠",
+  disgust: "🤢",
+  surprise: "😲",
+};
 
 const $ = (id) => document.getElementById(id);
 
@@ -9,123 +16,176 @@ function localInputValue(date = new Date()) {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
-export function initJournal() {
-  const correctionForm = $("correction-form");
-  const when = correctionForm?.elements.ts;
-  if (when && !when.value) when.value = localInputValue();
+function localDateValue(date = new Date()) {
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
 
-  correctionForm?.addEventListener("submit", async (event) => {
-    event.preventDefault();
-    const message = $("correction-message");
-    const button = correctionForm.querySelector("button[type=submit]");
-    const carbsRaw = correctionForm.elements.carbs.value.trim();
-    button.disabled = true;
-    message.hidden = false;
-    message.classList.remove("error");
-    message.textContent = "Saving…";
-    try {
-      await apiPost("/corrections", {
-        ts: correctionForm.elements.ts.value,
-        name: correctionForm.elements.name.value.trim(),
-        tablets: Number(correctionForm.elements.tablets.value || 1),
-        carbs: carbsRaw === "" ? null : Number(carbsRaw),
+function selectedDay() {
+  return $("journal-day")?.value || localDateValue();
+}
+
+function defaultSpan(day) {
+  const today = localDateValue();
+  if (day === today) {
+    const now = new Date();
+    const start = new Date(now.getTime() - 30 * 60 * 1000);
+    const dayStart = new Date(`${day}T00:00:00`);
+    return {
+      start: localInputValue(start < dayStart ? dayStart : start),
+      end: localInputValue(now),
+    };
+  }
+  return { start: `${day}T12:00`, end: `${day}T12:30` };
+}
+
+function bindFeeling(form) {
+  const hidden = form.elements.feeling;
+  form.querySelectorAll(".feeling-btn").forEach((button) => {
+    button.addEventListener("click", () => {
+      hidden.value = button.dataset.feeling;
+      form.querySelectorAll(".feeling-btn").forEach((other) => {
+        other.setAttribute("aria-pressed", other === button ? "true" : "false");
       });
-      message.textContent = "Saved — the coach treats this as a fast sugar correction, not a meal.";
-      correctionForm.elements.tablets.value = "1";
-      correctionForm.elements.carbs.value = "";
-      correctionForm.elements.ts.value = localInputValue();
-      await loadCorrections();
-    } catch (error) {
-      message.classList.add("error");
-      message.textContent = error.message;
-    } finally {
-      button.disabled = false;
-    }
+    });
   });
+}
 
-  const form = $("checkin-form");
-  if (!form) return;
+function bindStress(form) {
+  const label = form.querySelector(".journal-stress-value");
+  const sync = () => {
+    if (label) label.textContent = form.elements.stress.value;
+  };
+  form.elements.stress.addEventListener("input", sync);
+  sync();
+}
+
+function feelingText(feeling) {
+  if (!feeling) return "";
+  return `${FEELING_EMOJI[feeling] || ""} ${feeling}`.trim();
+}
+
+function showMessage(id, text, isError = false) {
+  const message = $(id);
+  if (!message) return;
+  message.hidden = false;
+  message.classList.toggle("error", isError);
+  message.textContent = text;
+}
+
+function addMomentForm({ focus = true } = {}) {
+  const host = $("journal-moment-forms");
+  const template = $("journal-moment-template");
+  if (!host || !template) return;
+  const form = template.content.firstElementChild.cloneNode(true);
+  const span = defaultSpan(selectedDay());
+  form.elements.start.value = span.start;
+  form.elements.end.value = span.end;
+  bindFeeling(form);
+  bindStress(form);
+  form.querySelector(".journal-cancel-moment")?.addEventListener("click", () => form.remove());
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
-    const message = $("checkin-message");
     const button = form.querySelector("button[type=submit]");
-    const stress = Number(form.elements.emotional_stress.value);
-    const moodRaw = form.elements.mood.value;
-    const note = form.elements.note.value.trim();
-    const work = form.elements.work_stress?.checked;
+    if (!form.elements.feeling.value) {
+      showMessage("journal-event-message", "Choose a feeling.", true);
+      return;
+    }
     button.disabled = true;
-    message.hidden = false;
-    message.classList.remove("error");
-    message.textContent = "Saving…";
+    showMessage("journal-event-message", "Saving…");
     try {
-      await apiPost("/checkins", {
-        emotional_stress: stress,
-        mood: moodRaw === "" ? null : Number(moodRaw),
-        note: note || null,
-        context: work ? "work" : "",
-        tags: work ? ["work"] : [],
+      await apiPost("/journal/event", {
+        start: form.elements.start.value,
+        end: form.elements.end.value,
+        stress: Number(form.elements.stress.value),
+        feeling: form.elements.feeling.value,
+        note: form.elements.note.value.trim() || null,
       });
-      message.textContent = "Saved — coach can use this on day refresh.";
-      form.elements.note.value = "";
-      form.elements.work_stress.checked = false;
-      await loadCheckins();
+      form.remove();
+      showMessage("journal-event-message", "Saved. Add another with + if you need to.");
+      await loadJournal();
+      ensureDefaultMomentForm();
     } catch (error) {
-      message.classList.add("error");
-      message.textContent = error.message;
+      showMessage("journal-event-message", error.message, true);
+      button.disabled = false;
+    }
+  });
+  host.append(form);
+  if (focus) form.elements.start.focus();
+}
+
+function ensureDefaultMomentForm() {
+  if (!$("journal-moment-forms")?.children.length) addMomentForm({ focus: false });
+}
+
+export function initJournal() {
+  const dayInput = $("journal-day");
+  if (dayInput && !dayInput.value) dayInput.value = localDateValue();
+  dayInput?.addEventListener("change", () => {
+    $("journal-moment-forms")?.replaceChildren();
+    ensureDefaultMomentForm();
+    loadJournal().catch((error) => console.error(error));
+  });
+  $("journal-add-moment")?.addEventListener("click", () => addMomentForm());
+  ensureDefaultMomentForm();
+
+  const dayForm = $("journal-day-form");
+  dayForm?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const button = dayForm.querySelector("button[type=submit]");
+    const note = dayForm.elements.note.value.trim();
+    if (!note) {
+      showMessage("journal-day-message", "Write the day review first.", true);
+      return;
+    }
+    button.disabled = true;
+    showMessage("journal-day-message", "Saving…");
+    try {
+      await apiPost("/journal/day", { day: selectedDay(), note });
+      showMessage("journal-day-message", "Saved. This replaces any earlier review for that day.");
+      await loadJournal();
+    } catch (error) {
+      showMessage("journal-day-message", error.message, true);
     } finally {
       button.disabled = false;
     }
   });
 }
 
-export async function loadCheckins() {
-  const root = $("checkin-list");
-  if (!root) return;
-  const data = await apiGet("/checkins?limit=21");
-  const items = data.checkins || [];
-  if (!items.length) {
-    root.innerHTML = "<li class=\"muted\">No check-ins yet. Log emotional stress on hard days so coach can link it to glucose.</li>";
-    return;
+export async function loadJournal() {
+  const day = selectedDay();
+  const data = await apiGet(`/journal?day=${encodeURIComponent(day)}`);
+  const events = $("journal-event-list");
+  if (events) {
+    const items = data.events || [];
+    events.replaceChildren(
+      ...items.map((item) => {
+        const li = document.createElement("li");
+        li.className = "journal-moment";
+        const span = item.end && item.end !== item.start
+          ? `${item.start.slice(11)} → ${item.end.slice(11)}`
+          : item.start.slice(11);
+        const bits = [span, `stress ${item.stress}/10`, feelingText(item.feeling)];
+        if (item.note) bits.push(item.note);
+        li.textContent = bits.filter(Boolean).join(" · ");
+        return li;
+      }),
+    );
+    if (!items.length && !$("journal-moment-forms")?.children.length) {
+      const empty = document.createElement("li");
+      empty.className = "muted";
+      empty.textContent = "No overwhelming moments saved yet.";
+      events.append(empty);
+    }
   }
-  root.replaceChildren(
-    ...items.map((c) => {
-      const li = document.createElement("li");
-      const stress = STRESS_LABELS[c.emotional_stress] ?? String(c.emotional_stress);
-      const bits = [`${c.t.replace("T", " ")} · stress ${stress}`];
-      if (c.mood != null) bits.push(`mood ${c.mood}/5`);
-      if ((c.tags || []).includes("work")) bits.push("work");
-      if (c.note) bits.push(c.note);
-      li.textContent = bits.join(" · ");
-      return li;
-    }),
-  );
-}
-
-export async function loadCorrections() {
-  const root = $("correction-list");
-  if (!root) return;
-  const data = await apiGet("/corrections?limit=21");
-  const items = data.corrections || [];
-  if (!items.length) {
-    root.innerHTML = "<li class=\"muted\">No tablets yet. Log them here, or import a Cronometer servings file that includes Dextro Energy.</li>";
-    return;
+  const dayForm = $("journal-day-form");
+  const overview = (data.days || [])[0];
+  if (dayForm && document.activeElement !== dayForm.elements.note) {
+    dayForm.elements.note.value = overview?.note || "";
   }
-  root.replaceChildren(
-    ...items.map((item) => {
-      const li = document.createElement("li");
-      const bits = [`${item.t.replace("T", " ")} · ${item.name}`];
-      if (item.amount) bits.push(item.amount);
-      if (item.carbs_g != null) bits.push(`${item.carbs_g} g`);
-      if (item.glucose_at_mg_dl != null) bits.push(`glucose ${item.glucose_at_mg_dl}`);
-      li.textContent = bits.join(" · ");
-      return li;
-    }),
-  );
 }
 
 export function ensureJournal() {
-  return Promise.all([
-    loadCheckins().catch((error) => console.error(error)),
-    loadCorrections().catch((error) => console.error(error)),
-  ]);
+  ensureDefaultMomentForm();
+  return loadJournal().catch((error) => console.error(error));
 }

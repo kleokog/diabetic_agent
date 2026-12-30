@@ -39,6 +39,10 @@ export function ensureTrends() {
   return Promise.resolve();
 }
 
+export function resetTrends() {
+  loaded = false;
+}
+
 function render(data) {
   const notice = $("trends-notice");
   if (!data.latest_data_date || data.readings_n === 0) {

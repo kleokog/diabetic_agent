@@ -10,6 +10,7 @@ External files
 **/*.db
 **/*.sqlite
 **/*.sqlite3
+!study_data/*.db
 .venv
 venv
 README.md

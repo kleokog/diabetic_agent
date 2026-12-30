@@ -10,7 +10,19 @@ from typing import Any
 from .. import db
 from . import context, llm
 
-SECTIONS = {"safety", "glucose", "food", "sleep", "activity", "insulin"}
+SECTIONS = {"glucose", "food", "sleep", "activity", "insulin"}
+# Older cards used "safety" as a bucket. Cause now lives in the five sections;
+# danger is only the severity badge. Unknown or retired labels become glucose.
+_RETIRED_SECTIONS = {"safety": "glucose"}
+
+
+def _cause_section(value: Any) -> str:
+    section = _as_str(value, 32).lower()
+    if section in SECTIONS:
+        return section
+    return _RETIRED_SECTIONS.get(section, "glucose")
+
+
 CONFIDENCES = {"high", "medium", "low"}
 DATA_KEYS = {"glucose", "food", "sleep", "activity", "insulin"}
 CONFIDENCE_RANK = {"high": 3, "medium": 2, "low": 1}
@@ -91,9 +103,7 @@ def validate_findings(
         what_happened = _as_str(item.get("what_happened"), 800) or _as_str(item.get("insight"), 800)
         if not title or not what_happened:
             continue
-        section = _as_str(item.get("section"), 32).lower()
-        if section not in SECTIONS:
-            section = "glucose"
+        section = _cause_section(item.get("section"))
         confidence = _as_str(item.get("confidence"), 16).lower()
         if confidence not in CONFIDENCES:
             confidence = "medium"
@@ -131,6 +141,11 @@ def validate_findings(
                     "metrics": [str(m)[:80] for m in metrics[:12]],
                     "days": [str(d)[:10] for d in days[:14]],
                     "notes": _as_str(evidence.get("notes"), 400),
+                    "sources": [
+                        str(source)[:40]
+                        for source in (evidence.get("sources") or [])
+                        if str(source).strip()
+                    ][:6],
                     "severity": severity or None,
                     "why": why,
                     "absorption": absorption,
@@ -143,7 +158,6 @@ def validate_findings(
     cleaned.sort(
         key=lambda f: (
             severity_rank.get((f.get("severity") or "").lower(), 3),
-            0 if f["section"] == "safety" else 1,
             -f["score"],
             -CONFIDENCE_RANK.get(f["confidence"], 0),
         )
@@ -160,7 +174,7 @@ def _row_to_finding(row: sqlite3.Row) -> dict[str, Any]:
         "created_at": row["created_at"],
         "period_start": row["period_start"],
         "period_end": row["period_end"],
-        "section": row["section"],
+        "section": _cause_section(row["section"]),
         "title": row["title"],
         "insight": row["insight"],
         "what_happened": row["insight"],
@@ -182,10 +196,18 @@ def _row_to_finding(row: sqlite3.Row) -> dict[str, Any]:
 def list_active_findings(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     """Period (multi-day) findings only — day reviews use origin llm_day."""
     rows = conn.execute(
-        "SELECT * FROM insights WHERE status = 'new' AND origin = 'llm' ORDER BY "
-        "CASE section WHEN 'safety' THEN 0 ELSE 1 END, score DESC, id ASC"
+        "SELECT * FROM insights WHERE status = 'new' AND origin = 'llm' "
+        "ORDER BY score DESC, id ASC"
     ).fetchall()
-    return [_row_to_finding(r) for r in rows]
+    findings = [_row_to_finding(r) for r in rows]
+    severity_rank = {"severe": 0, "moderate": 1, "mild": 2}
+    findings.sort(
+        key=lambda f: (
+            severity_rank.get((f.get("severity") or "").lower(), 3),
+            -(f.get("score") or 0),
+        )
+    )
+    return findings
 
 
 def list_day_findings(conn: sqlite3.Connection, day: date) -> list[dict[str, Any]]:
@@ -200,7 +222,6 @@ def list_day_findings(conn: sqlite3.Connection, day: date) -> list[dict[str, Any
     findings.sort(
         key=lambda f: (
             severity_rank.get((f.get("severity") or "").lower(), 3),
-            0 if f.get("section") == "safety" else 1,
             -(f.get("score") or 0),
         )
     )
@@ -320,7 +341,7 @@ def get_day_coach(conn: sqlite3.Connection, day: date) -> dict[str, Any]:
     pack = context.build_day_context_pack(conn, day)
     findings = list_day_findings(conn, day)
     generated_at = findings[0]["created_at"] if findings else None
-    days_with_data = context.list_glucose_days(conn, limit=90)
+    days_with_data = context.list_glucose_days(conn, limit=400)
     coached = {
         r["period_start"]
         for r in conn.execute(

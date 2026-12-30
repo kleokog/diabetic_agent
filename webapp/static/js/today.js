@@ -38,6 +38,16 @@ function render(data) {
   $("day-prev").onclick = () => data.prev_date && loadToday(data.prev_date);
   $("day-next").onclick = () => data.next_date && loadToday(data.next_date);
 
+  const deviceLine = $("device-line");
+  if (deviceLine) {
+    const glucose = data.glucose_device || "";
+    const insulin = data.insulin_device || "";
+    deviceLine.hidden = !(glucose || insulin);
+    deviceLine.textContent = glucose || insulin
+      ? `Glucose: ${glucose || "not recorded"} · Insulin: ${insulin || "not recorded"}`
+      : "";
+  }
+
   const notice = $("stale-notice");
   const jump = $("stale-jump");
   const hasReadings = (data.readings || []).length > 0;
@@ -59,8 +69,13 @@ function render(data) {
       jump.hidden = data.date === data.latest_data_date;
       jump.onclick = () => loadToday(data.latest_data_date);
     }
+    const who = data.dataset_label ? `${data.dataset_label}. ` : "";
+    const source = data.glucose_source_label || "Libre";
     $("stale-text").textContent =
-      `Latest glucose in the app is ${formatShortDate(data.latest_data_date)} (not calendar today). Add a newer Libre export anytime from Log.`;
+      `${who}Latest glucose in the app is ${formatShortDate(data.latest_data_date)} (not calendar today).` +
+      (data.dataset_label ? "" : ` Add a newer ${source} export anytime from Log.`);
+    if (data.profile_label) document.title = `DiaBeatThis · ${data.profile_label}`;
+    else if (data.dataset_label) document.title = `DiaBeatThis · ${data.dataset_label}`;
   } else {
     notice.hidden = true;
     if (jump) jump.hidden = true;
@@ -173,9 +188,10 @@ function renderTimeInRange(data) {
 
 function renderStats(data) {
   const has = data.readings.length > 0;
-  $("stat-lows").textContent = has ? String(data.lows) : "–";
-  $("stat-above-label").textContent = `Hours above ${data.target_high}`;
-  $("stat-above").innerHTML = has ? `${data.hours_above_target}<small>h</small>` : "–";
+  $("stat-lows").innerHTML = has ? `${formatHours(data.hours_below_70)}` : "–";
+  $("stat-lows-meta").textContent = has ? incidentLabel(data.lows) : "";
+  $("stat-above").innerHTML = has ? `${formatHours(data.hours_above_180)}` : "–";
+  $("stat-above-meta").textContent = has ? incidentLabel(data.highs) : "";
   const rapidDoses = data.insulin.filter((d) => d.kind === "rapid").length;
   $("stat-insulin").innerHTML = rapidDoses
     ? `${formatUnits(data.insulin_totals.rapid)}<small>u · ${rapidDoses}</small>`
@@ -196,6 +212,18 @@ function renderStats(data) {
 
 function formatUnits(value) {
   return Number.isInteger(value) ? String(value) : value.toFixed(1);
+}
+
+function formatHours(value) {
+  const hours = Number(value) || 0;
+  if (hours > 0 && hours < 1) return `${Math.round(hours * 60)}<small>min</small>`;
+  const text = Number.isInteger(hours) ? String(hours) : hours.toFixed(1);
+  return `${text}<small>h</small>`;
+}
+
+function incidentLabel(count) {
+  const n = Number(count) || 0;
+  return n === 1 ? "1 incident" : `${n} incidents`;
 }
 
 function drawChart(data) {

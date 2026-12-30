@@ -9,6 +9,18 @@ const MEAL_BADGE_H = 20;
 const BASE_HEIGHT = 248;
 const MARKER_WIDTH = 26;
 const MARKER_ROW_HEIGHT = 20;
+const MACRO_ROW_HEIGHT = 16;
+const MACRO_ROWS = [
+  { key: "carbs", label: "Carbs", colour: "#c47a2c" },
+  { key: "fat", label: "Fat", colour: "#5a5fc7" },
+  { key: "protein", label: "Protein", colour: "#2f8a6b" },
+];
+
+function macroText(value) {
+  if (value == null || Number.isNaN(Number(value))) return "–";
+  const n = Number(value);
+  return Number.isInteger(n) ? String(n) : n.toFixed(1);
+}
 
 function el(name, attrs = {}) {
   const node = document.createElementNS(SVG_NS, name);
@@ -99,8 +111,9 @@ export function renderDayChart(container, tooltip, {
   }
 
   const width = container.clientWidth;
-  const innerW = width - PADDING.left - PADDING.right;
-  const xOf = (minutes) => PADDING.left + (minutes / 1440) * innerW;
+  const leftPad = meals.length ? 52 : PADDING.left;
+  const innerW = width - leftPad - PADDING.right;
+  const xOf = (minutes) => leftPad + (minutes / 1440) * innerW;
 
   // Insulin markers sit in rows under the plot; a marker drops to the next row when it would overlap.
   const markerRows = [];
@@ -116,11 +129,28 @@ export function renderDayChart(container, tooltip, {
     }
     return { ...dose, minutes, px, row };
   });
+
+  const mealLanes = [];
+  const mealMarks = meals.map((meal) => {
+    const minutes = minutesOfDay(meal.t);
+    const px = xOf(minutes);
+    let lane = mealLanes.findIndex((lastX) => px - lastX >= 28);
+    if (lane === -1) {
+      lane = mealLanes.length;
+      mealLanes.push(px);
+    } else {
+      mealLanes[lane] = px;
+    }
+    return { ...meal, minutes, px, lane };
+  });
+  const mealLaneCount = Math.max(1, mealLanes.length);
+
   const markerSpace = markerRows.length ? markerRows.length * MARKER_ROW_HEIGHT + 8 : 0;
-  container.style.height = `${BASE_HEIGHT + markerSpace}px`;
+  const macroSpace = meals.length ? MACRO_ROWS.length * MACRO_ROW_HEIGHT * mealLaneCount + 10 : 0;
+  container.style.height = `${BASE_HEIGHT + markerSpace + macroSpace}px`;
 
   const height = container.clientHeight;
-  const bottom = PADDING.bottom + markerSpace;
+  const bottom = PADDING.bottom + markerSpace + macroSpace;
   const innerH = height - PADDING.top - bottom;
 
   const maxValue = Math.max(260, ...readings.map((r) => r.v)) + 10;
@@ -146,15 +176,15 @@ export function renderDayChart(container, tooltip, {
   defs.append(gradient);
   svg.append(defs);
 
-  svg.append(el("rect", { class: "target-band", x: PADDING.left, width: innerW, y: y(targetHigh), height: y(targetLow) - y(targetHigh), rx: 4 }));
-  svg.append(el("line", { class: "low-line", x1: PADDING.left, x2: PADDING.left + innerW, y1: y(70), y2: y(70) }));
+  svg.append(el("rect", { class: "target-band", x: leftPad, width: innerW, y: y(targetHigh), height: y(targetLow) - y(targetHigh), rx: 4 }));
+  svg.append(el("line", { class: "low-line", x1: leftPad, x2: leftPad + innerW, y1: y(70), y2: y(70) }));
 
   for (const value of [targetLow, targetHigh, 250]) {
-    const label = el("text", { class: "axis-label", x: PADDING.left - 8, y: y(value) + 4, "text-anchor": "end" });
+    const label = el("text", { class: "axis-label", x: leftPad - 8, y: y(value) + 4, "text-anchor": "end" });
     label.textContent = value;
     svg.append(label);
   }
-  for (const hour of [0, 6, 12, 18, 24]) {
+  for (const hour of [0, 4, 8, 12, 16, 20, 24]) {
     svg.append(el("line", { class: "grid-line", x1: x(hour * 60), x2: x(hour * 60), y1: PADDING.top + innerH, y2: PADDING.top + innerH + 4 }));
     const label = el("text", { class: "axis-label", x: x(hour * 60), y: height - 6, "text-anchor": hour === 0 ? "start" : hour === 24 ? "end" : "middle" });
     label.textContent = `${String(hour).padStart(2, "0")}:00`;
@@ -215,6 +245,41 @@ export function renderDayChart(container, tooltip, {
     svg.append(group);
   }
 
+  if (meals.length) {
+    const macroTop = plotBottom + markerSpace + 8;
+    const rowHeight = MACRO_ROW_HEIGHT * mealLaneCount;
+    MACRO_ROWS.forEach((row, rowIndex) => {
+      const rowTop = macroTop + rowIndex * rowHeight;
+      const label = el("text", {
+        class: "macro-label",
+        x: leftPad - 6,
+        y: rowTop + 12,
+        "text-anchor": "end",
+        fill: row.colour,
+      });
+      label.textContent = row.label;
+      svg.append(label);
+      svg.append(el("line", {
+        class: "macro-guide",
+        x1: leftPad,
+        x2: leftPad + innerW,
+        y1: rowTop + rowHeight - 1,
+        y2: rowTop + rowHeight - 1,
+      }));
+      for (const meal of mealMarks) {
+        const value = el("text", {
+          class: "macro-value",
+          x: meal.px,
+          y: rowTop + 12 + meal.lane * MACRO_ROW_HEIGHT,
+          "text-anchor": "middle",
+          fill: row.colour,
+        });
+        value.textContent = macroText(meal[row.key]);
+        svg.append(value);
+      }
+    });
+  }
+
   const cursorLine = el("line", { class: "cursor-line", y1: PADDING.top, y2: PADDING.top + innerH, visibility: "hidden" });
   const cursorDot = el("circle", { class: "cursor-dot", r: 5, visibility: "hidden", stroke: `url(#${gradientId})` });
   svg.append(cursorLine, cursorDot);
@@ -229,7 +294,7 @@ export function renderDayChart(container, tooltip, {
   svg.addEventListener("pointermove", (event) => {
     if (!points.length) return;
     const rect = svg.getBoundingClientRect();
-    const minutes = ((event.clientX - rect.left - PADDING.left) / innerW) * 1440;
+    const minutes = ((event.clientX - rect.left - leftPad) / innerW) * 1440;
     const nearest = points.reduce((best, p) => (Math.abs(p.minutes - minutes) < Math.abs(best.minutes - minutes) ? p : best));
     if (Math.abs(nearest.minutes - minutes) > MAX_GAP_MINUTES) return hide();
     const px = x(nearest.minutes);
@@ -246,10 +311,14 @@ export function renderDayChart(container, tooltip, {
     const nearbyEvents = eventMarks
       .filter((m) => Math.abs(m.minutes - nearest.minutes) <= 20)
       .map((m) => [m.label, m.detail].filter(Boolean).join(" "));
+    const nearbyMeals = meals
+      .filter((m) => Math.abs(minutesOfDay(m.t) - nearest.minutes) <= 20)
+      .map((m) => `${m.label || "Meal"} ${macroText(m.carbs)} g carbs, ${macroText(m.fat)} g fat, ${macroText(m.protein)} g protein`);
     tooltip.textContent = [
       `${formatTime(nearest.t)} · ${nearest.v} mg/dL${nearest.kind === "scan" ? " · scan" : ""}`,
       ...nearbyDoses,
       ...nearbyEvents,
+      ...nearbyMeals,
     ].join(" · ");
     tooltip.style.left = `${Math.min(Math.max(px, 70), width - 70)}px`;
     tooltip.style.top = `${Math.max(py - 44, -8)}px`;

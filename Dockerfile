@@ -11,10 +11,12 @@ RUN pip install --no-cache-dir -r requirements-web.txt
 
 COPY wsgi.py .
 COPY webapp ./webapp
+COPY study_data ./study_data
 
 ENV PORT=8080
 ENV PYTHONUNBUFFERED=1
 ENV SECURE_COOKIES=1
+ENV STUDY_DB_DIR=/app/study_data
 
 EXPOSE 8080
 

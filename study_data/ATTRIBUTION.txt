@@ -1,0 +1,9 @@
+Manchester T1D-UOM study databases for the DiaBeatThis study dashboard.
+
+Alsuhaymi et al., Scientific Data (2025).
+https://doi.org/10.1038/s41597-025-05695-1
+Dataset: https://doi.org/10.5281/zenodo.15169263
+License: CC BY 4.0
+
+These files contain public study participants only.
+They do not contain the app owner's personal glucose log.

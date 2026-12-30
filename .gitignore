@@ -16,6 +16,9 @@ data/
 *.db
 *.sqlite
 *.sqlite3
+# Public Manchester T1D-UOM study databases used by the share deploy
+!study_data/
+!study_data/*.db
 # But keep backup files for reference (optional - you can remove this if you want to ignore backups too)
 # *.db.backup
 
