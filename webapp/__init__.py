@@ -13,6 +13,13 @@ from flask import Flask, g, jsonify, redirect, request, session, url_for
 from . import db, profiles
 
 PUBLIC_ENDPOINTS = {"pages.login", "static"}
+SHARE_WRITE_ENDPOINTS = {
+    "pages.login",
+    "pages.logout",
+    "api.set_profile",
+    "api.coach_day_refresh",
+    "api.coach_refresh",
+}
 
 
 def create_app() -> Flask:
@@ -79,7 +86,7 @@ def create_app() -> Flask:
     def share_read_only():
         if not share_mode or request.method in {"GET", "HEAD", "OPTIONS"}:
             return None
-        if request.endpoint in {"pages.login", "pages.logout", "api.set_profile"}:
+        if request.endpoint in SHARE_WRITE_ENDPOINTS:
             return None
         if request.path.startswith("/api/"):
             return jsonify({"error": "The shared dashboard is read-only"}), 403

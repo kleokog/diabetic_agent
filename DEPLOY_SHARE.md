@@ -28,9 +28,11 @@ SHARE_PASSWORD=the-password-you-will-send
 SECRET_KEY=paste-a-long-random-string-here
 SECURE_COOKIES=1
 STUDY_DB_DIR=/app/study_data
+OPENAI_API_KEY=the-same-key-used-on-your-Mac
 ```
 
 Leave `DIABETES_DB`, `.env`, and LibreLinkUp credentials unset.
+`OPENAI_API_KEY` is required for **Analyse day**.
 
 ## 3. Public URL
 

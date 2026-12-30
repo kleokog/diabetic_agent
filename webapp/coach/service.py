@@ -274,7 +274,7 @@ def get_coach(conn: sqlite3.Connection, *, days: int | None = None) -> dict[str,
 def refresh_coach(conn: sqlite3.Connection, *, days: int | None = None) -> dict[str, Any]:
     if not llm.api_key_configured():
         raise CoachError(
-            "Add OPENAI_API_KEY to your .env file to generate coach recommendations.",
+            "OPENAI_API_KEY is not set, so the coach cannot generate recommendations.",
             status=503,
         )
 
@@ -386,7 +386,7 @@ def _adjacent(days: list[str], current: str, step: int) -> str | None:
 def refresh_day_coach(conn: sqlite3.Connection, day: date) -> dict[str, Any]:
     if not llm.api_key_configured():
         raise CoachError(
-            "Add OPENAI_API_KEY to your .env file to generate coach recommendations.",
+            "OPENAI_API_KEY is not set, so the coach cannot generate recommendations.",
             status=503,
         )
     settings = db.get_settings(conn)

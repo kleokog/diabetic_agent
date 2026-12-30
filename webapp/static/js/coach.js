@@ -281,7 +281,11 @@ function renderDay(data) {
   }
 
   if (!data.api_key_configured) {
-    showNotice("Add OPENAI_API_KEY to your .env file, then analyse a day.");
+    showNotice(
+      document.body.classList.contains("share-mode")
+        ? "Add OPENAI_API_KEY in the Railway Variables, then analyse a day."
+        : "Add OPENAI_API_KEY to your .env file, then analyse a day.",
+    );
   } else if (!(data.findings || []).length) {
     showNotice("No day findings yet. Tap Analyse day for feedback on this date.");
   } else if (data.coverage && data.coverage.meals_source === "estimated") {

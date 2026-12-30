@@ -15,6 +15,17 @@ from ..db import PROJECT_ROOT
 
 EMBED_MODEL = "text-embedding-3-small"
 INDEX_PATH = PROJECT_ROOT / "data" / "coach_knowledge" / "pump_book.json"
+PACKAGED_INDEX_PATH = Path(__file__).resolve().parent / "pump_book.json"
+
+
+def index_path() -> Path:
+    """Use the local RAG index on this Mac, or the copy packaged for Railway."""
+    override = os.environ.get("COACH_INDEX_PATH", "").strip()
+    if override:
+        return Path(override)
+    if INDEX_PATH.exists():
+        return INDEX_PATH
+    return PACKAGED_INDEX_PATH
 DEFAULT_PDF = (
     PROJECT_ROOT.parent
     / "diabetes_research"
@@ -147,12 +158,13 @@ def build_index(path: Path | None = None) -> Path:
 
 @lru_cache(maxsize=1)
 def load_index() -> dict[str, Any]:
-    if not INDEX_PATH.exists():
+    path = index_path()
+    if not path.exists():
         raise RuntimeError(
             "The pump-book index is missing. Build it with: "
             "python -m webapp.coach.build_knowledge"
         )
-    return json.loads(INDEX_PATH.read_text(encoding="utf-8"))
+    return json.loads(path.read_text(encoding="utf-8"))
 
 
 def retrieval_queries(pack: dict[str, Any]) -> list[str]:

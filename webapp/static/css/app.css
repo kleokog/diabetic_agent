@@ -1156,8 +1156,6 @@ input[type="date"] {
 .share-mode .rail-log,
 .share-mode .tab-log,
 .share-mode [data-open-sheet],
-.share-mode #coach-refresh,
-.share-mode #coach-day-refresh,
 .share-mode .settings-card button[type="submit"],
 .share-mode #import-commit { display: none; }
 .share-mode .tabbar { grid-template-columns: repeat(4, 1fr); }
